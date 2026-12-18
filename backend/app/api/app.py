@@ -1,292 +1,271 @@
-"""FastAPI 适配层（Task 014）。
+"""Loopback-only demo. Public manuals plus a private, cookie-scoped overlay."""
 
-安全边界：
-
-1. **身份由服务端注入**：请求体/查询参数里出现 `principal_id` / `permissions` 一律 400；
-   真实身份来自 `DEMO_PRINCIPAL_ID`（默认 `principal_ops_xinghui`）。
-2. **审批动作再校验**：审批人只能从服务端白名单（`DEMO_APPROVERS`）里选，
-   前端传什么角色都不改变权限。
-3. **错误可追踪**：每个响应带 `X-Trace-Id`，错误体统一 `{"error": {code, message, trace_id}}`。
-4. **展示层不碰内部**：路由只调用 `WorkflowService`，不 import 数据库模型或 Agent 类。
-
-启动（在 `backend/` 下）：
-
-    python -m app.api            # 或 uvicorn app.api.app:app --reload
-
-演示页：<http://127.0.0.1:8000/>
-"""
-
-from __future__ import annotations
-
+import hashlib
 import os
-import uuid
-from pathlib import Path
-from typing import Any
+import re
+import secrets
+import time
+from datetime import datetime, timezone
+from urllib.parse import quote
 
-from fastapi import FastAPI, Request
-from fastapi.exceptions import RequestValidationError
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi import FastAPI, Request, Response, HTTPException, Form, UploadFile, Depends
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
+from pydantic import BaseModel, ConfigDict, Field
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from ..agents.base.errors import AgentError
-from ..env import load_project_env
-from ..orchestration.approval import ApprovalError
-from .service import (
-    DEFAULT_APPROVER_ALLOWLIST,
-    DEFAULT_PRINCIPAL,
-    ApiError,
-    WorkflowService,
-)
+from ragkit.extract import MAX_FILE, preview
+from ragkit.store import Library
+from ..config import DATABASE, ROOT, QA_LOG, deepseek_key
+from .. import qa_log as query_log
+from ..equipment import ask, catalog, SOP, CONTACT, KINDS
 
-__all__ = ["app", "create_app"]
-
-# 模块导入即加载 `.env`：`uvicorn app.api.app:app` 不会经过 CLI 入口，
-# 否则 `DEMO_PRINCIPAL_ID` / `DEEPSEEK_API_KEY` 这类配置会静默失效。
-load_project_env()
-
-STATIC_DIR = Path(__file__).resolve().parent / "static"
-
-# 静态资源每次都向服务端确认（ETag / Last-Modified，未改动返回 304），
-# 避免浏览器沿用旧版 ES 模块（Task 032 自查时遇到）。模块间相对 import 无法逐个加版本号，
-# 所以用响应头而不是 `?v=` 参数。
-NO_CACHE = "no-cache"
+UI = ROOT / "frontend"
+COOKIE = "equipment_workspace"
 
 
-class RevalidatingStaticFiles(StaticFiles):
-    """StaticFiles 的唯一差别：响应带 `Cache-Control: no-cache`。"""
-
-    def file_response(self, *args: Any, **kwargs: Any):  # type: ignore[override]
-        response = super().file_response(*args, **kwargs)
-        response.headers["Cache-Control"] = NO_CACHE
-        return response
-
-#: 客户端**不允许**自报的身份相关字段
-FORBIDDEN_FIELDS = frozenset({"principal_id", "permissions", "roles", "approval_roles"})
+class Question(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    question: str = Field(min_length=1, max_length=300)
+    code: str | None = Field(default=None, max_length=60)
+    deepseek: bool = False
+    generate: bool = False
 
 
-class RunRequest(BaseModel):
-    """提交运行的请求体（Task 016 / S3：严格校验，非法输入一律 4xx）。
-
-    `extra="forbid"` 同时承担两件事：拒绝拼写错误的字段，以及
-    在出现 `principal_id` 之类的身份字段时直接被 Pydantic 拦下（再经业务层给出明确文案）。
-    """
-
-    model_config = ConfigDict(extra="forbid")
-
-    question: str = Field(min_length=1, max_length=2000)
-    lease_id: str = Field(min_length=1, max_length=64)
-    with_approval: StrictBool = True
-    max_tool_calls: StrictInt = Field(default=12, ge=1, le=50)
+class Supplier(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    code: str = Field(min_length=1, max_length=60)
+    company: str = Field(min_length=1, max_length=100)
+    person: str = Field(min_length=1, max_length=60)
+    phone: str = Field(pattern=r"^\+?[\d ()-]{5,30}$")
+    source: str = Field(min_length=1, max_length=160)
 
 
-class ApprovalRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    decision: str = Field(default="approve", pattern="^(approve|reject)$")
-    draft_version: StrictInt = Field(ge=1, le=1000)
-    reason: str | None = Field(default=None, max_length=1000)
-
-
-def _service(request: Request) -> WorkflowService:
-    return request.app.state.service  # type: ignore[no-any-return]
+def workspace(request: Request):
+    key = request.cookies.get(COOKIE, "")
+    if not re.fullmatch("[a-f0-9]{64}", key):
+        raise HTTPException(403, "请先打开资料库并允许本机 Cookie。")
+    return hashlib.sha256(key.encode()).hexdigest()
 
 
-def create_app(*, service: WorkflowService | None = None) -> FastAPI:
-    app = FastAPI(
-        title="commercial-property-multi-agent",
-        description="商业地产多 Agent 工作流演示 API（只读分析 + 人工审批）",
-        version="1.0.0",
+def create_app(path=DATABASE, *, dense=True, qa_log=None):
+    lib = Library(path)
+    app = FastAPI(title="维册 · 设备维保手册与 SOP 查询")
+    app.add_middleware(
+        TrustedHostMiddleware,
+        allowed_hosts=["127.0.0.1", "localhost", "testserver", "[::1]"],
     )
-    app.state.service = service or WorkflowService(
-        principal_id=os.environ.get("DEMO_PRINCIPAL_ID", DEFAULT_PRINCIPAL),
-        model_provider=os.environ.get("COMMERCIAL_WEB_MODEL_PROVIDER", "offline"),
-        approver_allowlist=tuple(
-            item.strip()
-            for item in os.environ.get(
-                "DEMO_APPROVERS", ",".join(DEFAULT_APPROVER_ALLOWLIST)
-            ).split(",")
-            if item.strip()
-        ),
-    )
+    app.mount("/static", StaticFiles(directory=UI), name="static")
 
     @app.middleware("http")
-    async def attach_trace_id(request: Request, call_next):  # type: ignore[no-untyped-def]
-        trace_id = request.headers.get("X-Trace-Id") or f"api_{uuid.uuid4().hex[:12]}"
-        request.state.trace_id = trace_id
-        response = await call_next(request)
-        response.headers["X-Trace-Id"] = trace_id
-        return response
+    async def protect(request: Request, call_next):
+        if request.method == "POST":
+            if request.headers.get("X-Equipment") != "local":
+                return JSONResponse({"detail": "请从本机设备资料页提交。"}, 403)
+            length = request.headers.get("content-length", "")
+            if not re.fullmatch(r"\d{1,9}", length) or int(length) > MAX_FILE + 65536:
+                return JSONResponse({"detail": "单次最多上传 32 MiB。"}, 413)
+        resp = await call_next(request)
+        resp.headers["Cache-Control"] = "no-store"
+        resp.headers["X-Content-Type-Options"] = "nosniff"
+        resp.headers["Referrer-Policy"] = "no-referrer"
+        return resp
 
-    @app.exception_handler(ApiError)
-    async def handle_api_error(request: Request, exc: ApiError) -> JSONResponse:
-        return JSONResponse(
-            status_code=exc.status_code,
-            content={
-                "error": {
-                    "code": exc.code,
-                    "message": exc.message,
-                    "trace_id": getattr(request.state, "trace_id", ""),
-                }
-            },
-        )
+    @app.get("/")
+    def index():
+        return FileResponse(UI / "index.html")
 
-    @app.exception_handler(AgentError)
-    async def handle_agent_error(request: Request, exc: AgentError) -> JSONResponse:
-        return JSONResponse(
-            status_code=422,
-            content={
-                "error": {
-                    "code": exc.code.value,
-                    "message": exc.message,
-                    "trace_id": getattr(request.state, "trace_id", ""),
-                }
-            },
-        )
-
-    @app.exception_handler(ApprovalError)
-    async def handle_approval_error(request: Request, exc: ApprovalError) -> JSONResponse:
-        return JSONResponse(
-            status_code=409,
-            content={
-                "error": {
-                    "code": exc.code.value,
-                    "message": exc.message,
-                    "trace_id": getattr(request.state, "trace_id", ""),
-                }
-            },
-        )
-
-    def serve_page(page: Path) -> HTMLResponse:
-        return HTMLResponse(
-            page.read_text(encoding="utf-8"), headers={"Cache-Control": NO_CACHE}
-        )
-
-    @app.get("/", response_class=HTMLResponse)
-    async def index(request: Request) -> Response:
-        # 保留此前发给用户的案件定位链接和从 3D 商场打开的调查草稿。
-        if any(key in request.query_params for key in ("run", "tab", "tech", "store")):
-            return RedirectResponse(
-                f"/workbench?{request.url.query}", headers={"Cache-Control": NO_CACHE}
+    @app.get("/api/catalog")
+    def listing(request: Request, response: Response):
+        key = request.cookies.get(COOKIE, "")
+        if not re.fullmatch("[a-f0-9]{64}", key):
+            key = secrets.token_hex(32)
+            response.set_cookie(
+                COOKIE, key, httponly=True, samesite="strict", max_age=365 * 86400
             )
-        return serve_page(STATIC_DIR / "ops" / "index.html")
+        return catalog(lib, hashlib.sha256(key.encode()).hexdigest())
 
-    @app.get("/workbench", response_class=HTMLResponse)
-    async def workbench() -> HTMLResponse:
-        return serve_page(STATIC_DIR / "index.html")
+    @app.post("/api/ask")
+    def query(body: Question, owner=Depends(workspace)):
+        started = time.perf_counter()
+        try:
+            result = ask(
+                lib,
+                owner,
+                body.question,
+                body.code,
+                dense=dense,
+                model=os.getenv("EQUIPMENT_LOCAL_MODEL", ""),
+                report_key=deepseek_key() if body.deepseek else None,
+                answer_key=deepseek_key() if body.generate else None,
+            )
+        except Exception as exc:
+            if qa_log is not None:
+                try:
+                    query_log.append(
+                        qa_log,
+                        {
+                            "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                            "question": body.question,
+                            "state": "error",
+                            "error": type(exc).__name__,
+                            "latency_ms": round((time.perf_counter() - started) * 1000, 1),
+                        },
+                    )
+                except OSError:
+                    pass
+            raise
+        if qa_log is not None:
+            asset = result.get("asset") or {}
+            generation = result.get("generation") or {}
+            try:
+                query_log.append(
+                    qa_log,
+                    {
+                        "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                        "question": body.question,
+                        "code": asset.get("code") or body.code or "",
+                        "state": result.get("state"),
+                        "intent": result.get("intent"),
+                        "rewrite": result.get("rewrite"),
+                        "mode": result.get("mode"),
+                        "reranked": result.get("reranked"),
+                        "confidence": result.get("confidence"),
+                        "retrieval": result.get("retrieval"),
+                        "evidence": result.get("evidence"),
+                        "hits": [
+                            {
+                                "id": h.get("id"),
+                                "file_id": h.get("file_id"),
+                                "loc": h.get("loc"),
+                                "title": h.get("title"),
+                                "kind": h.get("kind"),
+                                "rerank_score": h.get("rerank_score"),
+                                "group_score": h.get("group_score"),
+                                "expanded": h.get("expanded"),
+                            }
+                            for h in (result.get("hits") or [])
+                        ],
+                        "method": result.get("method"),
+                        "report_available": bool(result.get("report_available")),
+                        "generation_error": result.get("generation_error"),
+                        "generation": (
+                            {
+                                "model": generation.get("model"),
+                                "tokens": generation.get("tokens"),
+                                "citations": generation.get("citations"),
+                            }
+                            if generation
+                            else None
+                        ),
+                        "answer": result.get("text"),
+                        "latency_ms": round((time.perf_counter() - started) * 1000, 1),
+                    },
+                )
+            except OSError:
+                pass
+        return result
 
-    # Task 027：样式/脚本/模板资源改为同源静态目录。
-    # 只挂载 `static/`，不把仓库根、`docs/`、`data/`、`.env` 暴露成静态站点；
-    # Starlette 的 StaticFiles 自带路径穿越防护与 404，不做目录列表。
-    app.mount("/static", RevalidatingStaticFiles(directory=STATIC_DIR), name="static")
-
-    @app.get("/api/meta")
-    async def meta(request: Request) -> dict[str, Any]:
-        svc = _service(request)
-        return {
-            "service": "commercial-property-multi-agent",
-            "trusted_principal": svc.principal_id,
-            "approver_allowlist": list(svc.approver_allowlist),
-            # Task 032：只读展示元数据（中文角色名），只含可信主体与审批白名单
-            "principals": svc.principal_labels(),
-            "model_provider": svc.model_provider,
-            "note": "身份由服务端注入；请求不能自报 principal 或权限",
-        }
-
-    @app.exception_handler(RequestValidationError)
-    async def handle_validation_error(
-        request: Request, exc: RequestValidationError
-    ) -> JSONResponse:
-        """把 Pydantic 校验失败统一成可追踪的 422。
-
-        修复前：`max_tool_calls="abc"` / `None` / `-1` 会抛 500，
-        `question=null` 被 `str()` 成 "None" 后创建任务（S3）。
-        """
-
-        details = [
-            {
-                "field": ".".join(str(part) for part in error.get("loc", ())[1:]) or "body",
-                "message": str(error.get("msg", "")),
-            }
-            for error in exc.errors()
-        ]
-        leaked = sorted(
-            {
-                str(part)
-                for error in exc.errors()
-                for part in error.get("loc", ())
-                if str(part) in FORBIDDEN_FIELDS
-            }
+    @app.post("/api/supplier")
+    def register(body: Supplier, owner=Depends(workspace)):
+        if (
+            body.code not in [a["code"] for a in catalog(lib, owner)["assets"]]
+            or len(re.sub(r"\D", "", body.phone)) < 5
+        ):
+            raise HTTPException(422, "请检查设备和电话。")
+        content = f"{body.company}\n{body.person}\n{body.phone}\n来源　{body.source}"
+        key = lib.put(
+            owner,
+            "维保联系人.txt",
+            content.encode(),
+            title=body.company,
+            kind=CONTACT,
+            scopes=[body.code],
+            attributes=body.model_dump(),
         )
-        code = "invalid_request"
-        message = "请求参数不合法"
-        if leaked:
-            message = f"请求不得包含身份字段: {leaked}（身份由服务端注入）"
-        return JSONResponse(
-            status_code=422,
-            content={
-                "error": {
-                    "code": code,
-                    "message": message,
-                    "details": details,
-                    "trace_id": getattr(request.state, "trace_id", ""),
-                }
+        return {"id": key}
+
+    @app.post("/api/files")
+    def upload(
+        file: UploadFile,
+        code: str = Form(max_length=60),
+        kind: str = Form(),
+        name: str = Form("", max_length=80),
+        brand: str = Form("", max_length=80),
+        approved: bool = Form(False),
+        owner=Depends(workspace),
+    ):
+        code = code.strip().upper()
+        filename = (file.filename or "").strip()
+        if not re.fullmatch(r"[A-Z0-9][A-Z0-9._-]{0,59}", code) or kind not in KINDS:
+            raise HTTPException(422, "请填写准确的型号及资料类别。")
+        if (
+            not filename
+            or len(filename) > 180
+            or re.search(r"[/\\\x00-\x1f]", filename)
+        ):
+            raise HTTPException(422, "文件名称无效。")
+        if kind == SOP and not approved:
+            raise HTTPException(422, "仅可登记已经现场负责人确认的 SOP。")
+        known = next(
+            (a for a in catalog(lib, owner)["assets"] if a["code"] == code), None
+        )
+        if not known and not name.strip():
+            raise HTTPException(422, "新型号需要设备名称。")
+        attrs = dict(
+            name=known["name"] if known else name.strip(),
+            brand=known["brand"] if known else brand.strip(),
+        )
+        try:
+            raw = file.file.read(MAX_FILE + 1)
+            options = dict(
+                title=filename.rsplit(".", 1)[0],
+                kind=kind,
+                scopes=[code],
+                attributes=attrs,
+                overlap=0 if kind == SOP else 48,
+            )
+            try:
+                key = lib.put(owner, filename, raw, **options, dense=dense)
+            except (ImportError, OSError):
+                key = lib.put(owner, filename, raw, **options)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        return {"id": key}
+
+    def get(owner, key, original=False):
+        try:
+            return lib.read(owner, key, original=original)
+        except LookupError as exc:
+            raise HTTPException(404, "没有这份资料。") from exc
+
+    @app.get("/api/files/{key}")
+    def document(key: int, owner=Depends(workspace)):
+        return get(owner, key)
+
+    @app.get("/api/files/{key}/original")
+    def original(key: int, owner=Depends(workspace)):
+        doc = get(owner, key, True)
+        return Response(
+            doc["raw"],
+            media_type="application/octet-stream",
+            headers={
+                "Content-Disposition": "attachment; filename*=UTF-8''"
+                + quote(doc["name"])
             },
         )
 
-    @app.post("/api/runs", status_code=201)
-    async def submit_run(request: Request, payload: RunRequest) -> dict[str, Any]:
-        return await _service(request).submit(
-            question=payload.question,
-            lease_id=payload.lease_id,
-            with_approval=payload.with_approval,
-            max_tool_calls=payload.max_tool_calls,
-        )
-
-    @app.get("/api/runs")
-    async def list_runs(request: Request, limit: int = 50) -> dict[str, Any]:
-        runs = _service(request).list_runs(limit=max(1, min(limit, 200)))
-        return {"count": len(runs), "runs": runs}
-
-    @app.get("/api/runs/{run_id}")
-    async def get_run(request: Request, run_id: str) -> dict[str, Any]:
-        # Task 032：附带只读展示元数据（租户/铺位/项目名、引用记录的业务字段），读时生成
-        return _service(request).get_run_view(run_id)
-
-    @app.get("/api/runs/{run_id}/traces")
-    async def get_traces(request: Request, run_id: str) -> dict[str, Any]:
-        return _service(request).get_traces(run_id)
-
-    @app.post("/api/runs/{run_id}/approvals")
-    async def decide(
-        request: Request, run_id: str, payload: ApprovalRequest
-    ) -> dict[str, Any]:
-        actor = request.headers.get("X-Actor-Id") or ""
-        if not actor:
-            raise ApiError(
-                "invalid_request",
-                "缺少 X-Actor-Id 请求头（只允许服务端白名单内的审批人）",
-            )
-        return await _service(request).decide(
-            run_id=run_id,
-            actor_id=actor,
-            decision=payload.decision,
-            draft_version=payload.draft_version,
-            reason=payload.reason,
-        )
+    @app.get("/api/files/{key}/pages/{page}")
+    def page_image(key: int, page: int, owner=Depends(workspace)):
+        doc = get(owner, key, True)
+        if not doc["name"].lower().endswith(".pdf"):
+            raise HTTPException(404, "此文件没有 PDF 页面。")
+        try:
+            return Response(preview(doc["raw"], page, 1300), media_type="image/png")
+        except ValueError as exc:
+            raise HTTPException(404, "页码无效。") from exc
 
     return app
 
 
-app = create_app()
-
-
-if __name__ == "__main__":  # pragma: no cover - 手动启动
-    import uvicorn
-
-    uvicorn.run(
-        "app.api.app:app",
-        host=os.environ.get("DEMO_HOST", "127.0.0.1"),
-        port=int(os.environ.get("DEMO_PORT", "8000")),
-        reload=False,
-    )
+app = create_app(qa_log=QA_LOG)

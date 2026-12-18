@@ -1,0 +1,188 @@
+import hashlib
+import io
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+from reportlab.pdfgen.canvas import Canvas
+
+from app.api.app import create_app
+from app.equipment import ask
+from ragkit.store import Library, PUBLIC, split
+from ragkit.generate import extract_answer
+from ragkit.retrieve import retrieve
+
+
+class EquipmentTests(unittest.TestCase):
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.db = Path(t.name) / "docs.sqlite"
+        self.lib = Library(self.db)
+        self.api = create_app(self.db, dense=False)
+        self.client = TestClient(self.api, headers={"X-Equipment": "local"})
+        self.client.get("/api/catalog")
+
+    def upload(self, text, code="HSH-E", kind="使用手册", approved="false"):
+        return self.client.post(
+            "/api/files",
+            data={"code": code, "kind": kind, "name": "演示设备", "approved": approved},
+            files={"file": ("说明.txt", text.encode())},
+        )
+
+    def query(self, question):
+        response = self.client.post("/api/ask", json=dict(question=question))
+        self.assertEqual(response.status_code, 200, response.text)
+        return response.json()
+
+    def test_old_routes_retired(self):
+        self.assertIn("设备手册", self.client.get("/").text)
+        for uri in (
+            "/workbench",
+            "/static/ops/app.js",
+            "/static/mall/index.html",
+            "/api/merchants/snapshot",
+            "/api/runs",
+        ):
+            self.assertEqual(self.client.get(uri).status_code, 404, uri)
+
+    def test_workspace(self):
+        key = self.upload("服务站点：示例维修点").json()["id"]
+        other = TestClient(self.api)
+        self.assertEqual(other.get("/api/files/" + str(key)).status_code, 403)
+        self.assertEqual(other.get("/api/catalog").json()["files"], [])
+        for suffix in ("", "/original", "/pages/1"):
+            self.assertEqual(other.get(f"/api/files/{key}{suffix}").status_code, 404)
+        self.assertEqual(
+            other.post("/api/ask", json={"question": "测试"}).status_code, 403
+        )
+        self.assertEqual(
+            self.client.post(
+                "/api/ask", json={"question": "测试", "owner": "all"}
+            ).status_code,
+            422,
+        )
+
+    def test_provenance_and_revisions(self):
+        first = self.upload("备件编号 ABC-105").json()
+        self.assertEqual(first, self.upload("备件编号 ABC-105").json())
+        new = self.upload("备件编号 ABZ-345").json()
+        self.assertNotEqual(first, new)
+        data = self.query("HSH-E 备件编号")
+        self.assertIn("ABZ-345", data["text"])
+        self.assertNotIn("ABC-105", str(data))
+        doc = self.client.get(f"/api/files/{new['id']}").json()
+        self.assertNotIn("owner", doc)
+        self.assertEqual([v["revision"] for v in doc["history"]], [2, 1])
+        self.assertEqual(doc["parts"][0]["id"], data["ref"])
+        self.assertEqual(
+            self.client.get(f"/api/files/{first['id']}/original").content,
+            "备件编号 ABC-105".encode(),
+        )
+        restart = TestClient(
+            create_app(self.db, dense=False), cookies=self.client.cookies
+        )
+        self.assertEqual(
+            restart.get("/api/catalog").json()["files"][0]["id"], new["id"]
+        )
+
+    def test_ask_for_model_and_fail_closed(self):
+        self.upload("防护等级 IP 65")
+        self.upload("IP 等级 IP 67", "HSH-S")
+        self.assertEqual(self.query("天台传感器坏了找谁")["state"], "choose")
+        self.assertEqual(self.query("HSH-W 室外传感器")["choices"], [])
+        self.assertEqual(self.query("HSH-E 和 HSH-S")["state"], "choose")
+        self.assertFalse(self.query("消防栓的使用说明")["hits"])
+        self.assertEqual(self.query("HSH-E的防护等级")["text"], "防护等级 IP 65")
+        self.assertEqual(self.query("HSH-S的防护等级")["text"], "IP 等级 IP 67")
+        self.assertEqual(ask(self.lib, "x", "HSH-E", "HSH-S")["state"], "choose")
+        self.assertEqual(self.query("HSH-E支持太空漫游吗")["state"], "missing")
+
+    def test_device_identity_is_not_evidence_for_a_property(self):
+        self.upload("霍尼韦尔 HSH-S 传感器产品介绍\n防护等级 IP 67", "HSH-S")
+        self.assertEqual(
+            self.query("霍尼韦尔 HSH-S 的防护等级是多少？")["text"], "防护等级 IP 67"
+        )
+        self.assertEqual(self.query("HSH-S 传感器的保修期多久？")["state"], "missing")
+
+    def test_procedure_not_inferred(self):
+        self.upload("这是一份安装图示。", kind="安装说明")
+        self.assertEqual(self.query("HSH-E 怎么修")["state"], "missing")
+        self.assertEqual(self.upload("草稿", kind="现场 SOP").status_code, 422)
+        self.upload("核对工单编号\n\n登记接单时间", kind="现场 SOP", approved="true")
+        self.assertEqual(
+            [h["text"] for h in self.query("HSH-E SOP")["hits"]],
+            ["核对工单编号", "登记接单时间"],
+        )
+        self.assertEqual(self.query("HSH-S SOP")["state"], "missing")
+
+    def test_private_contact_overrides_no_manufacturer(self):
+        self.upload("报修单管理", code="TEMP-900")
+        supplier = dict(
+            code="TEMP-900",
+            company="测试公司",
+            person="值班台",
+            phone="00000000",
+            source="测试合同",
+        )
+        self.assertEqual(
+            self.client.post("/api/supplier", json=supplier).status_code, 200
+        )
+        a = self.query("TEMP-900 找谁")["asset"]
+        self.assertEqual(a["supplier"]["person"], "值班台")
+        self.assertEqual(a["name"], "演示设备")
+        self.assertIsNone(a["maker"])
+        self.assertIsNone(self.query("HSH-E 找谁")["asset"]["supplier"])
+        self.assertIsNone(
+            TestClient(self.api).get("/api/catalog").json()["assets"][0]["supplier"]
+        )
+
+    def test_pdf_pages_and_rollback(self):
+        b = io.BytesIO()
+        c = Canvas(b)
+        for text in ("Index", "Document identifier 245"):
+            c.drawString(72, 650, text)
+            c.showPage()
+        c.save()
+        args = dict(title="Test", kind="产品资料", scopes=["HSH-E"])
+        key = self.lib.put(PUBLIC, "doc.pdf", b.getvalue(), **args)
+        with self.assertRaises(ValueError):
+            self.lib.put(PUBLIC, "doc.pdf", b"invalid", **args)
+        self.assertEqual(self.query("HSH-E identifier")["hits"][0]["loc"], "第 2 页")
+        self.assertEqual(
+            self.client.get(f"/api/files/{key}").json()["sha"],
+            hashlib.sha256(b.getvalue()).hexdigest(),
+        )
+        self.assertTrue(
+            self.client.get(f"/api/files/{key}/pages/2").content.startswith(b"\x89PNG")
+        )
+        self.assertEqual(self.client.get(f"/api/files/{key}/pages/3").status_code, 404)
+
+    def test_reuse_without_equipment(self):
+        self.lib.put(
+            "other",
+            "rules.md",
+            "退货期限为七天。".encode(),
+            title="退货",
+            kind="规章",
+            scopes=["returns"],
+        )
+        hits, _ = retrieve(self.lib, "other", "退货期限", "returns")
+        self.assertEqual(extract_answer("退货期限", hits)[0], "退货期限为七天。")
+        self.assertEqual(retrieve(self.lib, "other", "退货期限", "other")[0], [])
+        self.assertEqual(retrieve(self.lib, "stranger", "退货期限", "returns")[0], [])
+        self.assertEqual(len(list(split("a" * 650))), 2)
+
+    def test_model_may_only_quote_retrieved_lines(self):
+        with patch("ragkit.generate.httpx.Client") as client:
+            response = client.return_value.__enter__.return_value.post.return_value
+            hits = [dict(text="防护等级 IP 65", id=81)]
+            response.json.return_value = {"response": '{"quote":"编造的结论"}'}
+            self.assertEqual(
+                extract_answer("防护等级", hits, "local"),
+                ("防护等级 IP 65", 81, "fallback"),
+            )
+            response.json.return_value = {"response": '{"quote":"防护等级 IP 65"}'}
+            self.assertEqual(extract_answer("防护等级", hits, "local")[2], "local")

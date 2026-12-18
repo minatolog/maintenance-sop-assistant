@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 260" fill="none">
+<defs>
+ <pattern id="grid" width="46" height="26" patternUnits="userSpaceOnUse"><path d="M0 0L46 26M0 26L46 0" stroke="#70b4ff" stroke-width=".65" opacity=".2"/></pattern>
+ <pattern id="mesh" width="4" height="4" patternUnits="userSpaceOnUse"><path d="M0 0L4 4M0 4L4 0" stroke="#a1d7fa" stroke-width=".35"/></pattern>
+ <g id="pin" stroke="#b6e6ff" stroke-width="1"><ellipse rx="4" ry="5.5" fill="#204c88"/><path d="M-2 -1l4 2M0 -3v6"/></g>
+ <g id="vent"><path d="M0 0l45 23 3 5-45-23z" fill="#467aba"/><path d="M1 5l45 23 2 0" stroke-opacity=".7"/></g>
+</defs>
+<path fill="url(#grid)" d="M0 0h480v260H0z"/>
+<g stroke="#6eafec" stroke-width=".8" opacity=".75"><path d="M72 117L311 0M101 231L447 59M240 247L465 134M215 0l265 138M91 84l320 165" stroke-dasharray="5 5"/><path d="M273 35l121 62m-8 5l17-9M261 40l23-12M126 131v65m-7-69l16 9m-16 56l16 8M194 217l51 26"/><path d="M153 95l-31-16H57M353 150l44 25h60M255 214l-32 16h-44"/><circle cx="153" cy="95" r="3"/><circle cx="353" cy="150" r="3"/><circle cx="255" cy="214" r="3"/></g>
+<g stroke-linejoin="round" stroke="#a7dbff" stroke-width="1.05">
+<g transform="translate(271 35)">
+<path d="M0 19Q0 6 10 6L25 0Q30-1 36 2L112 41Q119 44 119 55V130Q119 139 115 141L92 153 0 103Z" fill="#3467ac"/>
+<path d="M0 19Q0 1 14 7L90 46Q99 51 99 64V143Q98 158 86 152L8 112Q0 108 0 97Z" fill="#103862"/>
+<path d="M9 25Q8 15 16 19L83 53Q91 56 91 66V134Q90 144 82 139L15 105Q9 102 9 94Z" fill="#285492"/>
+<path d="M16 35l52 26v59L16 94z" fill="#153e74"/>
+<path d="M21 43l22 11v23L21 66zM23 75l33 17v12L23 87zM49 56l13 7v20l-13-7zM28 78v12m6-9v12m6-9v12m6-9v12m6-9v12"/>
+<path d="M94 51l20-10M99 65l20-10m-20 78l20-10"/>
+<use href="#pin" x="13" y="26"/><use href="#pin" x="84" y="63"/><use href="#pin" x="14" y="98"/><use href="#pin" x="84" y="132"/>
+</g>
+<g stroke-dasharray="5 4" opacity=".8"><path d="M284 61l-112 56m183-19l-112 56m-71 34l112-55m71 34l-112 56"/></g>
+<g transform="translate(164 93)">
+<path d="M-4 27Q-4 12 4 7L24-3Q31-6 41-1L110 35Q119 40 119 54V128Q119 138 110 143L92 152-4 98Z" fill="#2c619f"/>
+<path d="M-4 27Q-4 0 14 8L86 45Q97 50 97 66V137Q97 158 83 151L6 111Q-4 106-4 92Z" fill="#214e89"/>
+<path d="M6 32Q6 14 19 21L76 50Q87 56 87 70V126Q87 144 75 138L16 107Q6 101 6 88Z" fill="#2d60a1"/>
+<path d="M97 66l22-11m-22 78l22-11m-30-75l20-10"/>
+<use href="#vent" x="23" y="45"/><use href="#vent" x="23" y="58"/><use href="#vent" x="23" y="71"/><use href="#vent" x="23" y="84"/>
+<use href="#pin" x="13" y="30"/><use href="#pin" x="80" y="64"/><use href="#pin" x="13" y="99"/><use href="#pin" x="80" y="131"/>
+<path d="M41 16V-4h25v29q-12 7-25-1z" fill="#183e78"/><ellipse cx="53.5" cy="-4" rx="12.5" ry="6" fill="#316bb2"/><path d="M41 7q13 7 25-1m-25 6q13 7 25-1M48-9v-14h12v14q-6 5-12 0z" fill="#285699"/><ellipse cx="54" cy="-23" rx="6" ry="3" fill="#123561"/>
+</g>
+<path d="M322 170v20q11 8 22 0v-11m-22 6q11 8 22 0m-19 8v37q8 6 16 0v-37" fill="#18457a"/><path d="M325 204v26q8 6 16 0v-26q-8 5-16 0z" fill="url(#mesh)"/>
+</g></svg>

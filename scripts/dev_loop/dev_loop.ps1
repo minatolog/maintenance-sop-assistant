@@ -3,7 +3,7 @@
   自动“编码 → 审查”循环：DeepSeek（经 Claude Code）编码，Claude 审查，直到通过或达到轮数上限。
 
 .EXAMPLE
-  .\scripts\dev_loop\dev_loop.ps1 -TaskFile docs\handoffs\DEEPSEEK_TASK035_XXX_PROMPT.md
+  .\scripts\dev_loop\dev_loop.ps1 -TaskFile tmp\dev_loop\task.md
 
 .NOTES
   - 需要已安装 Claude Code 命令行（claude），并已登录过一次（审查方用你的 Claude 账号）。
@@ -15,7 +15,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string]$TaskFile,
-    [int]$MaxRounds = 5,
+    [int]$MaxRounds = 3,
     [string]$CoderModel = "deepseek-flash",
     [string]$ReviewerModel = "",
     [int]$CoderMaxTurns = 80,
@@ -39,6 +39,10 @@ $OutputEncoding = $utf8
 
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 Set-Location $RepoRoot
+
+# 每次启动读取工作区现行版本，不把正文放进模板替换流程。
+$workflow = [IO.File]::ReadAllText((Join-Path $RepoRoot "WORKFLOW.md"), $utf8)
+if ([string]::IsNullOrWhiteSpace($workflow)) { throw "WORKFLOW.md 为空，无法开始开发任务。" }
 
 # ---------------------------------------------------------------- 前置检查
 if (-not $ClaudeExe) {
@@ -326,6 +330,7 @@ try {
             $reviewSection = "- 这是第一轮，没有审查意见。"
         }
         $coderPrompt = Fill-Template $coderTpl @{ TASK_FILE = $taskRel; ROUND = $round; REVIEW_SECTION = $reviewSection }
+        if (-not $coderSession) { $coderPrompt = $workflow + "`n`n---`n`n" + $coderPrompt }
 
         $cArgs = @("-p", "--output-format", "json", "--max-turns", "$CoderMaxTurns") + $addDirArgs
         if ($CoderSkipPermissions) {
@@ -374,6 +379,7 @@ try {
             TEST_OUTPUT         = $t.Tail
             PREV_REVIEW_SECTION = $prevSection
         }
+        $reviewerPrompt = $workflow + "`n`n---`n`n" + $reviewerPrompt
         $rArgs = @("-p", "--output-format", "json", "--max-turns", "$ReviewerMaxTurns") + $addDirArgs + @(
             "--allowedTools") + $reviewerAllow + @("--disallowedTools", "Edit", "Write", "NotebookEdit") + $denyGit
         if ($ReviewerModel) { $rArgs += @("--model", $ReviewerModel) }

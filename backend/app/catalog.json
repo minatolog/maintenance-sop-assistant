@@ -1,0 +1,178 @@
+{
+  "manufacturers": {
+    "霍尼韦尔": {
+      "title": "霍尼韦尔 · 楼宇控制产品售后",
+      "phone": "400 120 1787",
+      "email": "HBTBMSGCTS@HONEYWELL.COM",
+      "note": "官网建议优先联系原购买渠道。",
+      "source": "https://www.honeywell.com.cn/support/faq",
+      "checked": "2026-12-16"
+    },
+    "格兰富": {
+      "title": "格兰富 · 中国客服",
+      "phone": "400 920 6655",
+      "email": "",
+      "note": "人工客服工作日 8:30 至 17:30。",
+      "source": "https://www.grundfos.com/cn",
+      "checked": "2026-12-16"
+    }
+  },
+  "assets": [
+    {
+      "code": "HSH-E",
+      "name": "室外温湿度传感器",
+      "brand": "霍尼韦尔",
+      "aliases": [
+        "室外",
+        "天台",
+        "屋顶",
+        "屋面",
+        "温湿度",
+        "传感器",
+        "探头",
+        "温度",
+        "湿度",
+        "Honeywell"
+      ],
+      "variants": [
+        "HSH-EM2A",
+        "HSH-EM2B",
+        "HSH-EM2M",
+        "HSH-EM2M-E",
+        "HSH-EM2M-P",
+        "HSH-EM2P",
+        "HSH-EM3A",
+        "HSH-EM3B",
+        "HSH-EM3M",
+        "HSH-EM3M-E",
+        "HSH-EM3M-P",
+        "HSH-EM3P",
+        "HSH-EM5A",
+        "HSH-EM5B",
+        "HSH-EM5M",
+        "HSH-EM5M-E",
+        "HSH-EM5M-P",
+        "HSH-EM5P",
+        "HSH-EV2A",
+        "HSH-EV2B",
+        "HSH-EV2P",
+        "HSH-EV2V-E",
+        "HSH-EV2V-P",
+        "HSH-EV3A",
+        "HSH-EV3B",
+        "HSH-EV3P",
+        "HSH-EV3V",
+        "HSH-EV3V-E",
+        "HSH-EV3V-P",
+        "HSH-EV5A",
+        "HSH-EV5B",
+        "HSH-EV5P",
+        "HSH-EV5V-E",
+        "HSH-EV5V-P"
+      ]
+    },
+    {
+      "code": "HST-E",
+      "name": "室外温度传感器",
+      "brand": "霍尼韦尔",
+      "aliases": [
+        "室外",
+        "天台",
+        "屋顶",
+        "屋面",
+        "温度",
+        "传感器",
+        "探头",
+        "Honeywell"
+      ],
+      "variants": [
+        "HST-EA",
+        "HST-EB",
+        "HST-EM-E",
+        "HST-EM-P",
+        "HST-EP",
+        "HST-EV-E",
+        "HST-EV-P"
+      ]
+    },
+    {
+      "code": "HSH-S",
+      "name": "风管及室外温湿度传感器",
+      "brand": "霍尼韦尔",
+      "aliases": [
+        "风管",
+        "室外",
+        "天台",
+        "屋顶",
+        "屋面",
+        "温湿度",
+        "温度",
+        "湿度",
+        "传感器",
+        "探头",
+        "Honeywell"
+      ],
+      "variants": [
+        "HSH-SD",
+        "HSH-SDM2ML",
+        "HSH-SDM2P",
+        "HSH-SDV2P",
+        "HSH-SE",
+        "HSH-SEM2M",
+        "HSH-SEM2P",
+        "HSH-SEV2P"
+      ]
+    },
+    {
+      "code": "CR",
+      "name": "立式多级泵",
+      "brand": "格兰富",
+      "aliases": [
+        "水泵",
+        "泵",
+        "多级泵",
+        "Grundfos",
+        "CRI",
+        "CRN"
+      ]
+    }
+  ],
+  "sources": [
+    {
+      "file": "01_霍尼韦尔_HSH-E室外温湿度传感器.pdf",
+      "title": "室外温湿度传感器技术参数",
+      "kind": "产品资料",
+      "codes": [
+        "HSH-E"
+      ],
+      "public_sha256": "46d7253b1821ff0dc4b1c93a47b4ac93a57a8c94919afc517b5f5b4d5f810321"
+    },
+    {
+      "file": "02_霍尼韦尔_HSH-E_HST-E安装说明书.pdf",
+      "title": "室外温湿度传感器安装说明",
+      "kind": "安装说明",
+      "codes": [
+        "HSH-E",
+        "HST-E"
+      ],
+      "public_sha256": "85031c7980ae4935d3520b8a39d74af67712e6dfb6d3e30a1e834e11e0144c21"
+    },
+    {
+      "file": "03_霍尼韦尔_HSH-S温湿度传感器.pdf",
+      "title": "风管及室外温湿度传感器技术参数",
+      "kind": "产品资料",
+      "codes": [
+        "HSH-S"
+      ],
+      "public_sha256": "9770162e071fc7f1396540787a0d993e7006870b937d4787420388c79ba10178"
+    },
+    {
+      "file": "04_格兰富_CR立式多级泵安装使用说明_中英.pdf",
+      "title": "CR、CRI、CRN 安装与使用说明",
+      "kind": "使用手册",
+      "codes": [
+        "CR"
+      ]
+    }
+  ]
+}

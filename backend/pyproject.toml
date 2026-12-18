@@ -3,51 +3,29 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "commercial-property-multi-agent"
-version = "0.1.0"
-description = "Agent-first 商业地产多 Agent 工作流：Runtime、受控只读工具、LangChain 模型适配与合同条款 RAG"
-readme = "README.md"
+name = "maintenance-sop-assistant"
+version = "0.2.0"
+description = "维册 · 设备维保手册与 SOP 查询"
 requires-python = ">=3.11"
-# 只声明当前源码实际使用的依赖。
 dependencies = [
-    "pydantic>=2.6,<3",
-    "PyYAML>=6.0,<7",
-    # Task 008：LangChain 模型适配层（DeepSeek 走 OpenAI 兼容端点）
-    "langchain-core>=1.0,<2",
-    "langchain-openai>=1.0,<2",
-    # ADR-007：领域 Agent 使用 LangChain 标准模型/工具循环。
-    "langchain==1.4.9",
-    # Task 009：多 Agent 图编排
-    "langgraph>=1.0,<2",
-    # Task 010：只读业务数据层与迁移（本机验证用 SQLite；生产目标 PostgreSQL）
-    "SQLAlchemy>=2.0,<3",
-    "alembic>=1.13,<2",
-    # Task 011：PDF 解析与中文 PDF 生成（合成合同样本）
-    "pypdf>=5.0,<7",
-    "reportlab>=4.0,<5",
-    # Task 012：LangGraph 持久检查点（本地 SQLite 控制面）
-    "langgraph-checkpoint-sqlite>=3.0,<4",
-    # Task 014：演示 API 与轻量页面（展示层，可整体删除而不影响 CLI/评测）
-    "fastapi>=0.115,<1",
-    "uvicorn>=0.30,<1",
-    # Task 033 MCP 网关，v2 版本线
-    "mcp==2.3.0",
+    "fastapi>=0.115,<1", "uvicorn>=0.30,<1", "pydantic>=2.6,<3",
+    "python-multipart>=0.0.20,<1", "defusedxml>=0.7.1,<1",
+    "pypdfium2>=4.30,<6", "Pillow>=10", "httpx>=0.27,<1"
 ]
 
 [project.optional-dependencies]
-# pytest 仅作为开发期可选依赖声明；本轮环境未安装、也不允许安装
-dev = ["pytest>=8.0,<9"]
+dense = ["torch>=2.4,<3", "transformers>=4.45,<5", "numpy>=1.26,<3"]
+test = ["reportlab>=4,<5"]
 
 [project.scripts]
-commercial-agent = "app.cli:main"
+equipment-rag = "app.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["app*"]
+include = ["app*", "ragkit*"]
+
+[tool.setuptools.package-data]
+app = ["catalog.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-python_files = ["test_*.py"]
-python_classes = ["Test*"]
-python_functions = ["test_*"]
-addopts = "-q"

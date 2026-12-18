@@ -13,7 +13,7 @@
     结束，并列出被改的文件（报告仍会保存，供排查）。
 
 .EXAMPLE
-  .\scripts\dev_loop\dev_review.ps1 -PromptFile docs\handoffs\REVIEW_TASK035_PROMPT.md -ReportFile docs\reviews\2026-11-24_task035_independent_review.md
+  .\scripts\dev_loop\dev_review.ps1 -PromptFile tmp\dev_loop\review-task.md -ReportFile tmp\dev_loop\report.md
 
 .NOTES
   退出码：0 复查完成且仓库未被改动；1 参数或前置检查失败（例如报告已存在、找不到 key）；
@@ -40,6 +40,9 @@ $OutputEncoding = $utf8
 
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 Set-Location $RepoRoot
+
+$workflow = [IO.File]::ReadAllText((Join-Path $RepoRoot "WORKFLOW.md"), $utf8)
+if ([string]::IsNullOrWhiteSpace($workflow)) { throw "WORKFLOW.md 为空，无法开始复查。" }
 
 # ---------------------------------------------------------------- 前置检查
 if (-not $ClaudeExe) {
@@ -162,10 +165,12 @@ $tpl = [IO.File]::ReadAllText((Join-Path $PSScriptRoot "independent_review_promp
 $prompt = $tpl.Replace("{{PROMPT_FILE}}", $promptRel).Replace("{{REPORT_FILE}}", $reportRel).Replace("{{SCRATCH_DIR}}", $ScratchDir.Replace('\', '/'))
 if ($ResumeSession) {
     $prompt = "你在上一段已经用完了工具调用次数，还没有给出报告。现在不要再调用任何工具，" +
-        "直接根据你已经做过的调查，按复查 Prompt（$promptRel）第 5 节的格式输出完整报告正文，第一行是一级标题。" +
+        "直接根据你已经做过的调查，按复查 Prompt（$promptRel）要求的格式输出完整报告正文，第一行是一级标题。" +
         "没来得及验证的项目如实写进「本轮限制」并标明未验证，不要把推测写成结论。" +
-        "另外如实说明实验是否在 PG 测试库留下了临时角色或数据（调度方观察到留下了 6 个 ro_log_* 角色，已清理）。"
+        "若使用测试数据库，请说明实验是否留下临时角色或数据。"
 }
+
+$prompt = $workflow + "`n`n---`n`n" + $prompt
 
 # ---------------------------------------------------------------- 运行
 $before = New-WorktreeSnapshot "before"
