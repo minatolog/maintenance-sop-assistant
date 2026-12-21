@@ -6,6 +6,7 @@ import re
 import secrets
 import time
 from datetime import datetime, timezone
+from typing import Literal
 from urllib.parse import quote
 
 from fastapi import FastAPI, Request, Response, HTTPException, Form, UploadFile, Depends
@@ -24,10 +25,17 @@ UI = ROOT / "frontend"
 COOKIE = "equipment_workspace"
 
 
+class HistoryTurn(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    role: Literal["user", "assistant"]
+    content: str = Field(min_length=1, max_length=1500)
+
+
 class Question(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     question: str = Field(min_length=1, max_length=300)
     code: str | None = Field(default=None, max_length=60)
+    history: list[HistoryTurn] = Field(default_factory=list, max_length=12)
     deepseek: bool = False
     generate: bool = False
 
@@ -94,6 +102,7 @@ def create_app(path=DATABASE, *, dense=True, qa_log=None):
                 owner,
                 body.question,
                 body.code,
+                history=[t.model_dump() for t in body.history] or None,
                 dense=dense,
                 model=os.getenv("EQUIPMENT_LOCAL_MODEL", ""),
                 report_key=deepseek_key() if body.deepseek else None,

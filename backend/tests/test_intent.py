@@ -35,6 +35,9 @@ class TestIntent(unittest.TestCase):
         self.assertEqual(classify("今天天气怎么样", HSH_E), "general")
         # 故障词不算 incident
         self.assertEqual(classify("HSH-E 故障", HSH_E), "fault")
+        # 问厂家质保期/维护间隔不应被“厂家”误劫持为 contact
+        self.assertEqual(classify("HSH-E 厂家质保期是几年？", HSH_E), "attribute")
+        self.assertEqual(classify("CR 厂家文件标明的维护间隔是多久？", CR), "maintenance")
 
     def test_plan_attribute(self):
         p = plan("HSH-E 防护等级是多少？", HSH_E)

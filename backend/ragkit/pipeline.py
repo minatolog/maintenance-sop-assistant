@@ -12,6 +12,7 @@ from ragkit.store import words
 _RRF_K = 60
 _DENSE_THRESHOLD = 0.52
 _FIELDS = "id, file_id, loc, text, encoder, vector"
+_FRONT_MATTER_MARKERS = ("版权所有", "原稿说明", "保留所有权利", "本手册随每种新型号提供")
 
 
 def _rrf(ranked_lists, k: int = _RRF_K) -> list[tuple[int, float]]:
@@ -59,7 +60,7 @@ def _dense_ids(db, query: str, file_ids: list[int], recall_limit: int):
 def _catalog_files(library, owner, scope, kinds, file_ids) -> list[dict]:
     docs = []
     for d in library.catalog(owner):
-        if scope not in (d.get("scopes") or []):
+        if scope is not None and scope not in (d.get("scopes") or []):
             continue
         if kinds is not None and d.get("kind") not in kinds:
             continue
@@ -118,7 +119,7 @@ def search(
     with closing(library.connect()) as db:
         marks = ",".join("?" * len(top))
         rows = db.execute(
-            "SELECT id, file_id, loc, text FROM chunks WHERE id IN (" + marks + ")",
+            "SELECT id, file_id, loc, text, section, role FROM chunks WHERE id IN (" + marks + ")",
             [cid for cid, _ in top],
         ).fetchall()
     rowmap = {int(r["id"]): r for r in rows}
@@ -130,6 +131,7 @@ def search(
         d = by_id.get(int(r["file_id"]), {})
         hits.append({
             "id": cid, "file_id": int(r["file_id"]), "loc": r["loc"], "text": r["text"],
+            "section": r["section"] or "", "role": r["role"] or "body",
             "title": d.get("title") or d.get("name"), "kind": d.get("kind"),
             "revision": d.get("revision"),
             "bm25_rank": bm25_rank.get(cid), "dense_rank": dense_rank.get(cid),
@@ -140,7 +142,10 @@ def search(
     confidence = None
     if rerank and hits:
         q = rerank_query or semantic_query or lexical_query or ""
-        texts = [(h["title"] or "") + "\n" + (h["text"] or "") for h in hits]
+        texts = [
+            "\n".join(x for x in (h.get("title"), h.get("section"), h.get("text")) if x)
+            for h in hits
+        ]
         try:
             sc = _rerank.scores(q, texts)
             if len(sc) == len(hits):
@@ -159,7 +164,12 @@ def search(
             if vals:
                 g["rerank_score"] = max(vals)
                 # 一页有多个高分片段时，比单看最高分更能代表该页的相关性。
-                g["group_score"] = sum(sorted(vals, reverse=True)[:2])
+                score = sum(sorted(vals, reverse=True)[:2])
+                # 降权入库标记为扉页/前言（front_matter）的页面，避免挤占故障表/步骤页的靠前排序。
+                txt = str(g.get("text") or "")
+                if g.get("role") == "front_matter" or any(m in txt for m in _FRONT_MATTER_MARKERS):
+                    score *= 0.60
+                g["group_score"] = score
         groups.sort(key=lambda g: -g.get("group_score", 0.0))
         scores = [g.get("rerank_score") for g in groups if g.get("rerank_score") is not None]
         confidence = max(scores) if scores else None

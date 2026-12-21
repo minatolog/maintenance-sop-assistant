@@ -1,6 +1,6 @@
 # 从手册到可核对的答复
 
-[返回主纲领](../README.md) · [本地 API](http://127.0.0.1:8000/docs) · [评测集与脚本](../evaluation/equipment/qa_cases.jsonl)
+[返回主纲领](../README.md) · [本地 API](http://127.0.0.1:8000/docs) · [评测集与脚本](../evaluation/equipment/README.md)
 
 ## 链路总览
 
@@ -37,11 +37,13 @@ flowchart TD
 ## 输入、分块与元数据
 
 1. [解析](../backend/ragkit/extract.py)按 PDF 物理页、Word 段落、Excel 工作表行、HTML 段落或文本段落生成定位单元（`loc`）。PDFium 同时负责文字解析和原页渲染；HTML 使用标准库 `HTMLParser`，跳过 `script/style/template/head` 等非正文内容，表格单元格用 ` | ` 连接。页码按文件顺序从 1 开始，可能与印刷页码不同。
-2. [入库](../backend/ragkit/store.py)校验原件 SHA-256。常规目标长度 380 字符、重叠 48 字符，优先沿行和句末断开；现场 SOP 不用重复上下文。原件、片段、全文索引及可选向量在同一事务内发布。
+2. [入库](../backend/ragkit/store.py)校验原件 SHA-256。[分块器](../backend/ragkit/chunking.py)常规目标长度 560 字符，跟踪跨页章节和表头；现场 SOP 不用重复上下文。原件、片段、全文索引及可选向量在同一事务内发布。
 3. 文件级 metadata 有型号范围 `scopes`、类别 `kind`、版本 `revision`、摘要 `sha` 和上传属性；片段保留 `file_id`、`loc` 与源文本。型号与可见范围先于召回过滤，最新版优先；旧版保留用于回看。
 4. 全文索引按中文双字和英文/数字词构建 FTS5；[可选本地 BGE](../backend/ragkit/embedding.py) `BAAI/bge-small-zh-v1.5` 把查询和文档编码为归一化向量，按内积计算相似度。模型只从本地缓存读取，不联网下载。
 
 ## 意图识别与 Query 改写
+
+本地无法确定型号时，可由[设备路由](../backend/app/router.py)结合最近 4 条消息与最多 15 张候选设备名片判断是否需要澄清、检索或闲聊。网页提交最近最多 6 条消息，接口最多接受 12 条。
 
 `intent.plan(question, asset)` 是纯函数，返回 `intent`、`lexical_query`、`semantic_query`、`rerank_query`。意图优先顺序：`identity → sop → incident → contact → install → fault → maintenance → attribute → general`。
 
@@ -63,7 +65,7 @@ flowchart TD
 3. **RRF 多路召回融合**：两路各自按名次计分并求和
    `score = Σ 1 / (60 + rank)`（两路都命中则相加），取前 20 个融合候选。公式参考 RRF；同一候选保留 `bm25_rank`、`dense_rank` 和 `rrf_score`。
 4. **Cross-Encoder 重排**：本地 `BAAI/bge-reranker-base` 对「重排问句 ×（标题 + 候选文本）」打分，取 sigmoid 概率；模型缺失或推理异常时保留 RRF 顺序并标记 `reranked=false`，请求不失败。实际排序不只看最高分：一页的 `group_score` 是该页候选前两个重排分之和，大于只拿一个高分的目录页。
-5. **上下文去重与补全**：重排后按 `(file_id, loc)` 聚合成页级上下文，把同一页的全部 chunk 按顺序合并，去掉相邻块的 overlap 重复；最多取 3 组（每组可含整页文本）。`hits` 里每组有真实 chunk 的 `id`、`loc`、`title`、`kind`、`revision`、`chunk_ids`、`expanded`、`rerank_score`、`group_score`，点击依据仍打开原页。这样故障表等跨块内容不会只带半张表。
+5. **上下文去重与补全**：重排后按 `(file_id, loc)` 聚合成页级上下文，把同一页的全部 chunk 按顺序合并，去掉相邻块的 overlap 重复；普通问答先取最多 5 组，再按续页或子问题补到最多 7 组。`hits` 里每组有真实 chunk 的 `id`、`loc`、`title`、`kind`、`revision`、`chunk_ids`、`expanded`、`rerank_score`、`group_score`，点击依据仍打开原页。这样故障表等跨块内容不会只带半张表。
 6. 单测在 `backend/tests/test_rag_pipeline.py`，覆盖 RRF 数值、重排与 `confidence`、重排回退、上下文合并、过滤与跨范围隔离。
 
 ## 证据充分性与拒答
@@ -98,15 +100,7 @@ flowchart TD
 
 每次 `/api/ask`（含选型、拒答和报错）会向 `data/equipment/qa_log.jsonl` 追加一条 JSONL；可用 `EQUIPMENT_QA_LOG` 改路径。记录包括时间、问题、state、intent、改写、mode、`reranked`、`confidence`、trace、充分性、命中页摘要、method、generation_error、引用、答案、耗时；不写 Cookie 或密钥。日志只在本机，可能含业务提问和答复，不应外发。
 
-[固定评测集](../evaluation/equipment/qa_cases.jsonl)共 21 题：15 个有答案问题（HSH-E/HSH-S 参数、CR 故障/保养/液体/起吊/电气连接、HSH-E 接线等）+ 6 个拒答/澄清问题。运行：
-
-```bash
-cd backend
-python tests/evaluate_rag.py                 # 离线：召回、拒答、state
-python tests/evaluate_rag.py --live --json /tmp/equipment-rag-eval.json
-```
-
-评测脚本逐题检查答案 state、期望关键词、引用是否指向期望的原件/页，并输出 `answer_accuracy`、`refusal_accuracy`、`overall_accuracy` 和 `retrieval_recall`。**2026-12-17 本机实测**：21/21 通过（15/15 答案、6/6 拒答，retrieval_recall 1.0），15 次模型调用合计 31,837 product tokens。该次实测使用 `deepseek-flash`、本机两份 BGE 模型和这四份手册；它是回归样例，不是独立金标或任意问题准确率。新增题型应先加入评测集再调阈值，避免只对已有问题过拟合。
+使用 [eval_golden.py](../backend/tests/eval_golden.py) 对本地题集运行检索评测。准备要求、离线命令和云端调用范围见[评测指南](../evaluation/equipment/README.md)。
 
 ## 接口检查
 
@@ -127,8 +121,8 @@ python tests/evaluate_rag.py --live --json /tmp/equipment-rag-eval.json
 ## 已知限制
 
 - 解析不做 OCR、公式求值或自动翻译；扫描件需先补文字层。故障表为英文图片/表格时，回答依赖抽取到的文字和原页核对。
-- 重排和向量依赖本机缓存；缺依赖或缓存会退化为 BM25/RRF，检索质量会下降但仍能拒绝无依据问题。`--dense` 才会验证重排实际工作。
+- 重排和向量依赖本机缓存；缺依赖或缓存会退化为 BM25/RRF，检索质量会下降但仍能拒绝无依据问题。查看响应中的 `reranked` 判断是否实际重排。
 - 意图和同义词表是规则；新说法可能落为 `general`，需要补充词表并重跑评测。证据门槛是启发式，`0.40/0.20` 只对当前资料标定。
 - 数字校验只验证答案中的数字出现在被引用摘录里，不能验证推理、单位换算或整句语义；模型答案必须对照原页复核，不能替代现场 SOP。
-- 普通问答启用云端生成后，问题和命中手册摘录会离开本机到 DeepSeek；如资料不允许外发，应清空密钥或使用本地回退。
+- 普通问答启用云端生成后，问题、近期对话、设备名片和命中手册摘录会离开本机到 DeepSeek；如资料不允许外发，应清空密钥或使用本地回退。
 - 尚未验证真实浏览器退出/重启后 localStorage、真机、多浏览器、并发写入和更大语料。数据库原件未加密，当前没有团队登录、权限审批或多人共享。

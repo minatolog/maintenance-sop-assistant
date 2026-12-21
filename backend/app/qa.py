@@ -12,12 +12,23 @@ _STOP_WORDS = {
     "需要", "应该", "有没有", "分别", "以及", "介绍", "说明", "告诉",
     "我们", "你们", "的", "了", "吗", "呢", "和", "与", "及", "在", "有",
     "为", "对", "请", "帮", "查", "看", "要", "能", "会", "一个", "一种",
-    "等",
+    "等", "咋", "咋办", "怎么办", "啊", "吧", "呀", "么", "好", "很",
+    "老", "都", "还是", "是不是", "突然", "弄",
 }
 
 _NUM_RE = re.compile(r"(?<!\d)\d+(?:\.\d+)?(?!\d)")
+_LIST_MARKER_RE = re.compile(r"(?:^|\n)\s*\d+[.、)）]\s*")
 _CITE_RE = re.compile(r"\[\s*(\d+(?:\s*[,，、]\s*\d+)*)\s*\]")
 _PLACEHOLDER_RE = re.compile(r"\[(?:citation|n|ref|引用|\d+)\]", re.I)
+
+# 证据门槛阈值：
+# - 有 Cross-Encoder 重排分时，语义优先：
+#   confidence < _CONF_MIN 直接拦；confidence >= _CONF_HIGH 直接放行给 LLM（由 LLM 结合原文精判/拒答）；
+#   中间灰区 [0.20, 0.65) 再用字面覆盖率 >= _COV_MIN 辅助把关。
+# - 无重排分（纯 BM25 降级）时，退回到字面覆盖率 >= _COV_MIN。
+_CONF_MIN = 0.20
+_CONF_HIGH = 0.65
+_COV_MIN = 0.25
 
 _SAFETY = ("涉及安全、接线、故障排查或拆装时：只陈述证据内容，并提醒由授权人员核对原页；"
            "不要把安装说明表述为现场 SOP，不要给出证据里没有的步骤。")
@@ -66,17 +77,26 @@ def assess(hits: list[dict], lexical_query: str,
     present = [t for t in terms if t.lower() in blob]
     missing = [t for t in terms if t not in present]
     coverage = round(len(present) / len(terms), 3)
-    # 英中混排手册（如 CR）经改写后会带中英同义词；0.40 能容纳
-    # 真实故障问答约 0.45 的覆盖率，而实测无答案问题均为 0。
-    if coverage < 0.40:
-        reason = "low_coverage"
-    elif confidence is not None and confidence < 0.20:
-        reason = "low_confidence"
-    else:
+
+    if confidence is not None:
+        if confidence < _CONF_MIN:
+            return {"sufficient": False, "coverage": coverage, "missing": missing,
+                    "confidence": confidence, "reason": "low_confidence"}
+        if confidence >= _CONF_HIGH:
+            return {"sufficient": True, "coverage": coverage, "missing": missing,
+                    "confidence": confidence, "reason": "high_confidence"}
+        if coverage < _COV_MIN:
+            return {"sufficient": False, "coverage": coverage, "missing": missing,
+                    "confidence": confidence, "reason": "low_coverage"}
         return {"sufficient": True, "coverage": coverage, "missing": missing,
                 "confidence": confidence, "reason": "ok"}
-    return {"sufficient": False, "coverage": coverage, "missing": missing,
-            "confidence": confidence, "reason": reason}
+
+    # 无重排模型（纯 BM25 降级）时用字面覆盖率兜底
+    if coverage < _COV_MIN:
+        return {"sufficient": False, "coverage": coverage, "missing": missing,
+                "confidence": confidence, "reason": "low_coverage"}
+    return {"sufficient": True, "coverage": coverage, "missing": missing,
+            "confidence": confidence, "reason": "ok"}
 
 
 def excerpts(hits: list[dict]) -> list[str]:
@@ -84,26 +104,62 @@ def excerpts(hits: list[dict]) -> list[str]:
             for h in (hits or [])]
 
 
-def generate(key: str, question: str, plan: dict, hits: list[dict]) -> dict:
+def generate(
+    key: str,
+    question: str,
+    plan: dict,
+    hits: list[dict],
+    *,
+    history: list[dict] | None = None,
+    retry_hint: str = "",
+) -> dict:
     ex = excerpts(hits)
     intent = (plan or {}).get("intent", "general")
     hint = _INTENT_HINT.get(intent, _INTENT_HINT["general"])
     instruction = (
-        "你是设备手册问答助手。只依据给出的证据片段作答，使用中文，2-4 句，"
-        "先直接回答问题。数字、单位、型号必须与证据完全一致，不得换算或自行计算。"
-        "每一条结论后用 [n] 标注所依据的证据编号；citations 字段不能省略，"
-        "只列实际引用的编号。"
-        "不要编造联系方式、网址或证据中没有的步骤；证据不足时明确说明缺少什么。"
-        + hint + _SAFETY +
-        " 输出 JSON：{\"answer\": str, \"citations\": [int]}。"
+        "你是商场物业设备手册问答助手。只依据给出的证据片段作答，使用中文，条理清晰"
+        "（需要列多条要点时用“- ”分点，不要遗漏关键安全警示、禁忌项或数值条件）。"
+        "数字、单位、型号必须与证据完全一致，不得换算或自行计算，严禁自行编造。"
+        "对比多个型号参数时，只直接列出各型号的原始数值，严禁自行做加减差值计算（例如不要自己算“高出多少毫米”或“重多少公斤”）。"
+        "每一条基于证据的结论后用 [n] 标注所依据的证据编号，务必核对编号与原文一致（表格/数值在哪条证据就标哪条编号）；citations 字段只列实际引用的编号。"
+        "若用户用口语泛称设备（如冰箱/冷柜/水泵等）而未提完整型号，在回答开头自然点明当前参考的具体设备型号，"
+        "并在排查或急情结尾简短反问确认现场现象或型号；若证据中记载了官方服务热线或维修部渠道，在排查无效、故障或安全急情时一并给出。"
+        "先判断证据中是否包含能回答用户具体问题的实质依据："
+        "1）若证据完全没有记载用户问的具体参数/规格/条款（例如仅提到相关词但无对应数值或规定），"
+        "必须设置 sufficient=false、citations=[]，在 answer 中明确说明当前手册未记载该内容，并引导核对设备铭牌或联系官方售后/特约服务商（若证据中有热线可一并给出），严禁编造；"
+        "2）若证据只覆盖了部分子问题，先如实回答证据已覆盖的部分并标注 [n]，再明确指出哪些部分手册未记载；"
+        "3）若涉及突发安全急情（如焦糊味、冒烟、漏电、异响等）而手册未涵盖完整现场应急处置，先按证据给出手册安全规定并标注 [n]，"
+        "再另起一段以“【通用建议】”开头补充现场安全观察与应急处置常识，并反问现场情况（如是否有烟雾/明火、异味位置），"
+        "但严禁在【通用建议】中编造具体设备参数、维修费用或到场时间。"
+        "不要编造联系方式、网址、价格、到场时间或证据中没有的参数。"
+        + hint + _SAFETY
     )
-    task_parts = [f"问题：{question}", f"意图：{intent}"]
+    task_parts = []
+    if history:
+        recent = history[-4:]
+        hist_lines = [
+            f"{'用户' if t.get('role') == 'user' else '助手'}：{str(t.get('content') or '')[:300]}"
+            for t in recent
+            if t.get("content")
+        ]
+        if hist_lines:
+            task_parts.append("最近对话历史：\n" + "\n".join(hist_lines))
+    task_parts.extend([f"问题：{question}", f"意图：{intent}"])
     sem = (plan or {}).get("semantic_query")
     if sem:
         task_parts.append(f"改写问句：{sem}")
     task_parts.append(f"证据片段共 {len(ex)} 条，编号从 1 开始，与 citations 对应。")
+    if retry_hint:
+        task_parts.append(f"纠错要求：{retry_hint}")
     task = "\n".join(task_parts)
-    result = complete(key, instruction, task, ex)
+    result = complete(
+        key,
+        instruction,
+        task,
+        ex,
+        allow_refusal=True,
+        max_tokens=800,
+    )
     validate(result, ex)
     return result
 
@@ -113,10 +169,15 @@ def validate(generation: dict, excerpts: list[str]) -> None:
         if not isinstance(generation, dict):
             raise GenerationError("invalid")
         answer = generation.get("answer")
-        if not isinstance(answer, str) or not (8 <= len(answer.strip()) <= 800):
+        if not isinstance(answer, str) or not (8 <= len(answer.strip()) <= 1500):
+            raise GenerationError("invalid")
+        sufficient = generation.get("sufficient", True)
+        if not isinstance(sufficient, bool):
             raise GenerationError("invalid")
         cites = generation.get("citations")
-        if not isinstance(cites, list) or not cites:
+        if not isinstance(cites, list):
+            raise GenerationError("invalid")
+        if sufficient and not cites:
             raise GenerationError("invalid")
         if any(not isinstance(c, int) or isinstance(c, bool) for c in cites):
             raise GenerationError("invalid")
@@ -134,11 +195,18 @@ def validate(generation: dict, excerpts: list[str]) -> None:
         for match in _CITE_RE.finditer(answer):
             for part in re.split(r"\s*[,，、]\s*", match.group(1)):
                 idx = int(part)
-                if idx < 1 or idx > n or idx not in cite_set:
+                if idx < 1 or idx > n:
                     raise GenerationError("invalid")
+                if sufficient and idx not in cite_set:
+                    raise GenerationError("invalid")
+        if not sufficient:
+            return
         cited_text = "\n".join(ex[c - 1] for c in cites)
         cited_clean = _PLACEHOLDER_RE.sub(" ", cited_text)
-        answer_clean = _CITE_RE.sub(" ", answer)
+        # 若答案中显式区分了【通用建议】，仅对前面的手册依据部分做严格数字核验
+        evidence_part = answer.split("【通用建议】", 1)[0]
+        answer_clean = _CITE_RE.sub(" ", evidence_part)
+        answer_clean = _LIST_MARKER_RE.sub("\n", answer_clean)
         for m in _NUM_RE.finditer(answer_clean):
             if m.group(0) not in cited_clean:
                 raise GenerationError("invalid")

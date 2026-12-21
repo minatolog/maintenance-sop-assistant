@@ -23,7 +23,7 @@ class ChatRoutingTests(unittest.TestCase):
     def test_local_replies_cover_image_feedback_and_model_fragment(self):
         self.assertIn("不能直接发图片", chat.local_reply("我发图片可以么？"))
         self.assertIn("抱歉", chat.local_reply("你只会这一句么？"))
-        self.assertIn("HSH-E", chat.local_reply("HSH？"))
+        self.assertIn("完整型号", chat.local_reply("HSH？"))
         self.assertIn("你好", chat.local_reply("你好"))
         self.assertIn("型号", chat.local_reply("你说的那个东西在哪里"))
 

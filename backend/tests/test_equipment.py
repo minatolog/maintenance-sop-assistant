@@ -25,10 +25,10 @@ class EquipmentTests(unittest.TestCase):
         self.client = TestClient(self.api, headers={"X-Equipment": "local"})
         self.client.get("/api/catalog")
 
-    def upload(self, text, code="HSH-E", kind="使用手册", approved="false"):
+    def upload(self, text, code="HSH-E", kind="使用手册", approved="false", name="演示设备"):
         return self.client.post(
             "/api/files",
-            data={"code": code, "kind": kind, "name": "演示设备", "approved": approved},
+            data={"code": code, "kind": kind, "name": name, "approved": approved},
             files={"file": ("说明.txt", text.encode())},
         )
 
@@ -99,9 +99,27 @@ class EquipmentTests(unittest.TestCase):
         self.assertEqual(self.query("HSH-S的防护等级")["text"], "IP 等级 IP 67")
         self.assertEqual(ask(self.lib, "x", "HSH-E", "HSH-S")["state"], "choose")
         self.assertEqual(self.query("HSH-E支持太空漫游吗")["state"], "missing")
+        # 已精确命中主型号时，故障码/附件编号不应触发“未收录这个型号”，且支持空格匹配短横线型号
+        self.upload("DF4 为 IPM 故障，OP-V6 支持带电插拔。", code="SJT-WVF5-F", name="扶梯控制器")
+        self.assertEqual(self.query("SJT-WVF5-F 报 DF4 和 OP-V6 怎么办")["asset"]["code"], "SJT-WVF5-F")
+        self.upload("推荐设置参数 2334。", code="EASY-UPS-3S", name="不间断电源")
+        self.assertEqual(self.query("Easy UPS 3S 配 E3SBTH4 电池参数")["asset"]["code"], "EASY-UPS-3S")
+
+    def test_elevator_fault_asks_for_nameplate_instead_of_chat(self):
+        for question in ("电梯坏了", "你好，电梯坏了", "自动扶梯停了"):
+            with self.subTest(question=question):
+                result = self.query(question)
+                self.assertEqual(result["state"], "choose")
+                self.assertTrue(result["can_select"])
+                self.assertIn("铭牌上的品牌和完整型号", result["text"])
+                self.assertEqual(result["hits"], [])
+        unknown = self.query("电梯型号 ABC-999 坏了")
+        self.assertIn("未收录", unknown["text"])
+        self.assertFalse(unknown["can_select"])
+        self.assertEqual(self.query("你好")["mode"], "chat")
 
     def test_device_identity_is_not_evidence_for_a_property(self):
-        self.upload("霍尼韦尔 HSH-S 传感器产品介绍\n防护等级 IP 67", "HSH-S")
+        self.upload("霍尼韦尔 HSH-S 传感器产品介绍\n防护等级 IP 67", "HSH-S", name="传感器")
         self.assertEqual(
             self.query("霍尼韦尔 HSH-S 的防护等级是多少？")["text"], "防护等级 IP 67"
         )
@@ -116,6 +134,7 @@ class EquipmentTests(unittest.TestCase):
             [h["text"] for h in self.query("HSH-E SOP")["hits"]],
             ["核对工单编号", "登记接单时间"],
         )
+        self.upload("另一台设备说明", code="HSH-S")
         self.assertEqual(self.query("HSH-S SOP")["state"], "missing")
 
     def test_private_contact_overrides_no_manufacturer(self):
@@ -134,9 +153,10 @@ class EquipmentTests(unittest.TestCase):
         self.assertEqual(a["supplier"]["person"], "值班台")
         self.assertEqual(a["name"], "演示设备")
         self.assertIsNone(a["maker"])
-        self.assertIsNone(self.query("HSH-E 找谁")["asset"]["supplier"])
-        self.assertIsNone(
-            TestClient(self.api).get("/api/catalog").json()["assets"][0]["supplier"]
+        self.upload("示例手册正文", code="DEV-100")
+        self.assertIsNone(self.query("DEV-100 找谁")["asset"]["supplier"])
+        self.assertEqual(
+            TestClient(self.api).get("/api/catalog").json()["assets"], []
         )
 
     def test_pdf_pages_and_rollback(self):

@@ -2,10 +2,11 @@
 
 import re
 from .config import CATALOG
+from ragkit.context import expand_continuations
 from ragkit.generate import extract_answer
 from ragkit.deepseek import GenerationError
 from ragkit.pipeline import search as search_evidence
-from . import chat, intent, qa
+from . import chat, intent, qa, router
 from .report import report_evidence, generate_report
 
 SOP = "现场 SOP"
@@ -52,25 +53,31 @@ def resolve(q, assets, selected):
     identifiers = re.findall(
         r"(?<![A-Z0-9])[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+|(?<![A-Z0-9])[A-Z]+\d+[A-Z0-9]*", q
     )
-    exact = {
-        code
-        for code in known
-        if re.search(r"(?<![A-Z0-9-])" + re.escape(code) + r"(?![A-Z0-9-])", q)
-    }
-    if re.search(r"(?<![A-Z])CR[IN](?![A-Z])", q):
-        exact.add("CR")
+    exact = set()
+    for code in known:
+        # 允许型号里的短横线匹配空格或短横线（如 EASY-UPS-3S 匹配 "Easy UPS 3S"），仍保持严格词边界
+        code_pat = r"[\s-]+".join(re.escape(seg) for seg in code.split("-"))
+        if re.search(r"(?<![A-Z0-9-])" + code_pat + r"(?![A-Z0-9-])", q):
+            exact.add(code)
     for a in assets:
         variants = set(a.get("variants", []))
         if variants.intersection(identifiers) - known.keys():
             exact.add(a["code"])
             identifiers = [i for i in identifiers if i not in variants or i in known]
-    if any(
+    # 仅当问题里没有精确命中任何已知设备型号时，才把未知编号拦为“未收录这个型号”；
+    # 若已命中已知主设备（如 SJT-WVF5-F / SANI-M / EASY-UPS-3S / TM-M30II-H），
+    # 其余编号通常是故障码（DF4/DF12）或配套附件号（OP-V6/EC-L/E3SBTH4/DM-D30），不应误杀。
+    if not exact and any(
         x not in known and not re.fullmatch(r"(?:IP|PT|NTC)\d+", x) for x in identifiers
     ):
         return [], "未收录这个型号，请核对铭牌或添加资料。"
     if selected:
-        if selected not in known or (exact and exact != {selected}):
+        if selected not in known:
             return [], "所选设备与问题中的型号不一致，请重新选择。"
+        if exact and selected not in exact:
+            return [], "所选设备与问题中的型号不一致，请重新选择。"
+        if exact and len(exact) > 1:
+            return sorted(exact), ""
         return [selected], ""
     if exact:
         return sorted(exact), ""
@@ -79,16 +86,151 @@ def resolve(q, assets, selected):
         for a in assets
         if any(w and w.upper() in q for w in [a["name"], a["brand"], *a["aliases"]])
     ]
-    if "风管" in q and "HSH-S" in matches:
-        return ["HSH-S"], ""
     return matches, ""
 
 
-def ask(lib, owner, q, selected=None, *, dense=True, model="", report_key=None, answer_key=None):
+def _shared_manual_code(codes, q, files, selected=None):
+    """若命中的多个型号均归属于同一份手册（如 SC-386 / SC-386A / SC-386C 共享一份手册），
+    且不存在互相冲突的其他专属手册，则无文档歧义，允许直接进入检索。"""
+    if len(codes) <= 1:
+        return None
+    code_set = set(codes)
+    non_contact = [d for d in files if d.get("kind") != CONTACT]
+    shared = [
+        d for d in non_contact
+        if code_set.issubset(set(d.get("scopes") or []))
+    ]
+    if not shared:
+        return None
+    # 若任一候选型号还拥有该共享集合之外的独立手册，则存在跨手册歧义，仍走人工选择
+    shared_ids = {d["id"] for d in shared}
+    for d in non_contact:
+        if d["id"] not in shared_ids and code_set.intersection(set(d.get("scopes") or [])):
+            return None
+    return selected if selected in code_set else codes[0]
+
+
+def _resolve_from_history(history, assets, files):
+    """多轮追问时，从最近几轮历史对话继承正在讨论的设备型号。"""
+    for turn in reversed(history or []):
+        text = str(turn.get("content") or "").strip()
+        if not text:
+            continue
+        hist_codes, hist_reason = resolve(text, assets, None)
+        if hist_reason:
+            continue
+        if len(hist_codes) == 1:
+            return hist_codes
+        shared = _shared_manual_code(hist_codes, text, files)
+        if shared:
+            return [shared]
+    return []
+
+
+def _semantic_infer_code(lib, owner, q, data, *, dense):
+    """用户未提型号但非闲聊时，跨库做一次高置信度语义路由，支持“冰箱/冷柜”等口语泛称。"""
+    if not dense:
+        return [], []
+    found = search_evidence(
+        lib,
+        owner,
+        None,
+        lexical_query=q,
+        semantic_query=q,
+        rerank_query=q,
+        kinds=QA_KINDS,
+        dense=True,
+        rerank=True,
+        limit=3,
+    )
+    hits = found.get("hits") or []
+    conf = found.get("confidence")
+    if not hits or not found.get("reranked") or conf is None or conf < 0.72:
+        return [], []
+    by_id = {d["id"]: d for d in data.get("files") or []}
+    ranked_files = []
+    seen_files = set()
+    for h in hits:
+        fid = h.get("file_id")
+        if fid in seen_files or fid not in by_id:
+            continue
+        seen_files.add(fid)
+        score = h.get("rerank_score")
+        if score is not None and score >= 0.72:
+            ranked_files.append((score, by_id[fid]))
+    if not ranked_files:
+        return [], []
+    top_score, top_file = ranked_files[0]
+    top_scopes = set(top_file.get("scopes") or [])
+    competing = [
+        f["scopes"][0]
+        for sc, f in ranked_files[1:]
+        if (top_score - sc) < 0.08
+        and f.get("scopes")
+        and not top_scopes.intersection(f.get("scopes") or [])
+    ]
+    if competing and top_file.get("scopes"):
+        return [], [top_file["scopes"][0], *competing]
+    if top_file.get("scopes"):
+        return [top_file["scopes"][0]], []
+    return [], []
+
+
+def ask(
+    lib,
+    owner,
+    q,
+    selected=None,
+    *,
+    history=None,
+    dense=True,
+    model="",
+    report_key=None,
+    answer_key=None,
+):
     data = catalog(lib, owner)
     codes, reason = resolve(q, data["assets"], selected)
-    if not codes and not reason and chat.is_chat(q):
-        return chat.respond(answer_key, q, data)
+    routed = None
+    clarification = "设备铭牌上的品牌和完整型号是什么？"
+    if not codes and not reason:
+        elevator = re.search(r"扶梯|电梯|升降梯", q)
+        is_elevator_fault = bool(
+            elevator
+            and re.search(r"坏了|坏掉|故障|失灵|停了|停运|不工作|没反应|不动", q)
+        )
+        if is_elevator_fault:
+            clarification = (
+                f"这台{elevator.group()}铭牌上的品牌和完整型号是什么？"
+                "如果有故障代码，也可以一起发来。"
+            )
+        if not is_elevator_fault and chat.is_chat(q):
+            return chat.respond(answer_key, q, data)
+        if answer_key:
+            cards = router.build_manual_cards(data, contact_kind=CONTACT)
+            routed = router.route(answer_key, q, cards, history=history)
+        if routed:
+            if routed["action"] == "chat" and not is_elevator_fault:
+                return chat.respond(answer_key, q, data)
+            if routed["action"] == "search" and routed["codes"]:
+                codes = routed["codes"]
+            elif routed["action"] == "clarify":
+                codes = routed["codes"]
+        else:
+            # 无密钥或 Router 不可用时的本地回退：先看历史，再看语义粗筛
+            if history:
+                codes = _resolve_from_history(history, data["assets"], data["files"])
+            if not codes and not is_elevator_fault:
+                inferred, ambiguous = _semantic_infer_code(
+                    lib, owner, q, data, dense=dense
+                )
+                if inferred:
+                    codes = inferred
+                elif ambiguous:
+                    codes = ambiguous
+    if len(codes) > 1:
+        shared_code = _shared_manual_code(codes, q, data["files"], selected=selected)
+        if shared_code:
+            codes = [shared_code]
     if len(codes) != 1:
         return dict(
             state="choose",
@@ -104,7 +246,7 @@ def ask(lib, owner, q, selected=None, *, dense=True, model="", report_key=None, 
             or (
                 "有多个可能的型号，请对照设备铭牌选择。"
                 if codes
-                else "请提供型号或选择设备，当前无法唯一定位。"
+                else clarification
             ),
             hits=[],
         )
@@ -112,6 +254,14 @@ def ask(lib, owner, q, selected=None, *, dense=True, model="", report_key=None, 
     asset = next(a for a in data["assets"] if a["code"] == code)
     files = [d for d in data["files"] if code in d["scopes"] and d["kind"] != CONTACT]
     plan = intent.plan(q, asset)
+    if routed and routed.get("rewritten_query"):
+        rq = routed["rewritten_query"]
+        plan["semantic_query"] = rq
+        plan["rerank_query"] = rq
+        if plan["lexical_query"]:
+            plan["lexical_query"] = f"{plan['lexical_query']} {rq}"
+        else:
+            plan["lexical_query"] = rq
     result = dict(
         state="answer",
         asset=asset,
@@ -126,6 +276,8 @@ def ask(lib, owner, q, selected=None, *, dense=True, model="", report_key=None, 
             "rerank_query": plan["rerank_query"],
         },
     )
+    if routed:
+        result["router"] = routed
     if plan["intent"] == "identity":
         return result
 
@@ -215,9 +367,41 @@ def ask(lib, owner, q, selected=None, *, dense=True, model="", report_key=None, 
         kinds=QA_KINDS,
         dense=dense,
         rerank=dense,
-        limit=3,
+        limit=5,
     )
     hits, mode = found["hits"], found["mode"]
+    # 1) 长文档跨页续接补全：如“每天使用后”第 1~4 步在第 20 页、第 5~6 步在第 21 页时自动补入续页
+    if hits:
+        hits = expand_continuations(lib, hits, top_k=2, max_extra=2)
+    # 2) 多子问题/多跳互补检索：用 Router 给出的 sub_queries 补齐跨章节遗漏页（最多补到 7 页）
+    sub_queries = (routed or {}).get("sub_queries") or []
+    if sub_queries and hits and len(hits) < 7:
+        seen_pages = {(h.get("file_id"), h.get("loc")) for h in hits}
+        for sq in sub_queries[:2]:
+            if len(hits) >= 7:
+                break
+            sub_found = search_evidence(
+                lib,
+                owner,
+                code,
+                lexical_query=sq,
+                semantic_query=sq,
+                rerank_query=sq,
+                kinds=QA_KINDS,
+                dense=dense,
+                rerank=dense,
+                limit=2,
+            )
+            for sh in sub_found.get("hits") or []:
+                key = (sh.get("file_id"), sh.get("loc"))
+                if key in seen_pages:
+                    continue
+                if sub_found.get("reranked") and (sh.get("rerank_score") or 0.0) < 0.80:
+                    continue
+                seen_pages.add(key)
+                hits.append(sh)
+                if len(hits) >= 7:
+                    break
     result.update(
         hits=hits,
         mode=mode,
@@ -260,12 +444,41 @@ def ask(lib, owner, q, selected=None, *, dense=True, model="", report_key=None, 
             result["generation_error"] = "disabled"
         else:
             try:
-                result["generation"] = qa.generate(answer_key, q, plan, hits)
+                result["generation"] = qa.generate(
+                    answer_key, q, plan, hits, history=history
+                )
             except GenerationError as exc:
-                result["generation_error"] = str(exc)
+                if str(exc) == "invalid":
+                    # 引用编号偶发错标导致校验失败时自动自愈重试 1 次，避免直接退回残缺 extract
+                    try:
+                        result["generation"] = qa.generate(
+                            answer_key,
+                            q,
+                            plan,
+                            hits,
+                            history=history,
+                            retry_hint=(
+                                "上次回答未通过引用与数字一致性校验。请严格确认："
+                                "1) 正文里出现的每个 [n] 编号都在 citations 数组中；"
+                                "2) 答案中涉及的每一个参数/数值/电话号码都必须原样出现在所标注 [n] 对应的那条证据文本内；"
+                                "3) 不要自行做加减差值计算。"
+                            ),
+                        )
+                    except GenerationError as retry_exc:
+                        result["generation_error"] = str(retry_exc)
+                    else:
+                        result["method"] = "deepseek"
+                        result["text"] = result["generation"]["answer"]
+                        if result["generation"].get("sufficient") is False:
+                            result["state"] = "missing"
+                        return result
+                else:
+                    result["generation_error"] = str(exc)
             else:
                 result["method"] = "deepseek"
                 result["text"] = result["generation"]["answer"]
+                if result["generation"].get("sufficient") is False:
+                    result["state"] = "missing"
                 return result
 
     if plan["intent"] in ("fault", "maintenance", "install"):

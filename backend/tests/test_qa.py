@@ -52,7 +52,7 @@ class TestAssess(unittest.TestCase):
         ]:
             r = assess(hits, q, conf)
             self.assertTrue(r["sufficient"], (q, r))
-            self.assertEqual(r["reason"], "ok")
+            self.assertIn(r["reason"], ("ok", "high_confidence"))
             self.assertGreaterEqual(r["coverage"], 0.5)
 
     def test_cov_1_and_067(self):
@@ -67,18 +67,18 @@ class TestAssess(unittest.TestCase):
         )
         self.assertEqual(assess(DESC_HITS, "材质 材料", 0.9)["coverage"], 1.0)
 
-    def test_insufficient_zero_coverage(self):
-        for q, asset in [
-            ("HSH-E 保修期", HSH_E), ("HSH-S 重量", HSH_S),
-            ("HSH-E 生产厂家", HSH_E), ("HSH-E 支持太空漫游吗", HSH_E),
-            ("HSH-E 响应时间", HSH_E),
-        ]:
-            lexical = plan(q, asset)["lexical_query"]
-            r = assess(EMPTY_HITS, lexical, 0.8)
-            self.assertFalse(r["sufficient"], (q, r))
+    def test_high_confidence_passes_colloquial_low_coverage(self):
+        # 口语问句（如“冰箱怎么都不冰了”）字面覆盖率低，但重排置信度高时应放行给 LLM 精判
+        r = assess(EMPTY_HITS, "冰箱 都不冰了", 0.99)
+        self.assertTrue(r["sufficient"])
+        self.assertEqual(r["reason"], "high_confidence")
+
+    def test_insufficient_zero_coverage_in_grey_zone_or_bm25(self):
+        for conf in (0.45, None):
+            r = assess(EMPTY_HITS, "保修期 几年", conf)
+            self.assertFalse(r["sufficient"], (conf, r))
             self.assertEqual(r["coverage"], 0.0)
             self.assertEqual(r["reason"], "low_coverage")
-            self.assertEqual(r["missing"], content_terms(lexical))
 
     def test_no_hits_and_no_terms_and_low_conf(self):
         r = assess([], "HSH-E 防护等级", 0.9)
@@ -143,6 +143,39 @@ class TestExcerptsAndValidate(unittest.TestCase):
                 validate(good, ex)
             self.assertEqual(str(cm.exception), "invalid")
 
+    def test_valid_refusal_with_empty_citations(self):
+        ex = excerpts(HITS)
+        g = {
+            "sufficient": False,
+            "answer": "当前手册未记载该型号的制冷剂型号及充注克数，仅在[1]提到无关说明，无法回答。",
+            "citations": [],
+            "model": "m",
+            "tokens": 10,
+        }
+        validate(g, ex)
+
+    def test_general_advice_section_allows_emergency_numbers(self):
+        ex = excerpts(HITS)
+        g = {
+            "sufficient": True,
+            "answer": "防护等级为 IP 65[1]。\n\n【通用建议】若出现明火请立即远离并拨打 119 报警。",
+            "citations": [1],
+            "model": "m",
+            "tokens": 10,
+        }
+        validate(g, ex)
+
+    def test_list_markers_not_flagged_as_hallucinated_numbers(self):
+        ex = excerpts(HITS)
+        g = {
+            "sufficient": True,
+            "answer": "1. 防护等级为 IP 65[1]。\n2. 温度范围 -40 到 85 ℃[1]。\n3. 响应时间 0.33 s[1]。",
+            "citations": [1],
+            "model": "m",
+            "tokens": 10,
+        }
+        validate(g, ex)
+
     def test_not_dict_and_clean_flow(self):
         with self.assertRaises(GenerationError):
             validate(None, [])
@@ -159,9 +192,9 @@ class TestGenerate(unittest.TestCase):
     def test_generate_success(self):
         captured = {}
 
-        def fake(key, instruction, task, ex):
-            captured.update(key=key, instruction=instruction, task=task, ex=ex)
-            return {"answer": "防护等级为 IP 65，温度测量范围 -40 到 85 ℃[1]。",
+        def fake(key, instruction, task, ex, **kwargs):
+            captured.update(key=key, instruction=instruction, task=task, ex=ex, kwargs=kwargs)
+            return {"sufficient": True, "answer": "防护等级为 IP 65，温度测量范围 -40 到 85 ℃[1]。",
                     "citations": [1], "model": "m", "tokens": 12}
 
         with patch("app.qa.complete", side_effect=fake):
@@ -199,9 +232,9 @@ class TestGenerate(unittest.TestCase):
     def test_instruction_safety_and_fault_hint(self):
         seen = []
 
-        def fake(key, instruction, task, ex):
+        def fake(key, instruction, task, ex, **kwargs):
             seen.append(instruction)
-            return {"answer": "故障查找表见证据[1]。", "citations": [1],
+            return {"sufficient": True, "answer": "故障查找表见证据[1]。", "citations": [1],
                     "model": "m", "tokens": 1}
 
         with patch("app.qa.complete", side_effect=fake):

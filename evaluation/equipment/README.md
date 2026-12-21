@@ -1,16 +1,14 @@
-# 维册 RAG 评测集
+# 维册手册问答评测
 
-这是当前「设备手册与维保查询」的小样本回归集，不是旧的商户评测集。`qa_cases.jsonl` 每行一题：
+请自行准备 JSON 数组或 JSONL 题集，并在本地资料库中导入对应手册。每题需有唯一的 `id` 和问题 `query`。用 `golden_evidence` 记录预期证据，具体匹配规则见[评测脚本](../../backend/tests/eval_golden.py)。
 
-- `type: "answer"`：有明确手册依据。`terms` 是答案必须包含的关键词/数字（归一化空格与大小写后比较）；`sources` 是允许被引用的原页（标题子串 + 页码），只要被 `generation.citations` 指向的任一依据页匹配即可。
-- `type: "refuse"`：应拒答或无设备可定位。`states` 列出可接受的 `state`（如 `missing` / `choose`）。
-
-从 `backend/` 运行：
+从仓库根目录运行以下命令，将示例路径换成实际路径。每次实验使用新名称，避免复用旧结果。
 
 ```bash
-python tests/evaluate_rag.py                  # 离线：只检查召回/拒答，不调用 DeepSeek
-python tests/evaluate_rag.py --live           # 真实调用 DeepSeek，检查答案关键词与引用页
-python tests/evaluate_rag.py --live --json /tmp/report.json
+cd backend
+python tests/eval_golden.py --dataset /path/to/cases.jsonl --exp local01 --bm25 --skip-judge
 ```
 
-当前 21 题：15 个有答案问题 + 6 个拒答/澄清问题。2026-12-17 本机四份手册 + `deepseek-flash` 实测 21/21（15/15 答案，6/6 拒答；31,837 product tokens）。这是小样本回归，不能推断任意问题或任意手册的正确率；新增题型应先加入本集再调整检索/提示词，避免只对现有样例调参。答案正确性的语义仍需人工核对原页。
+上述命令只用本地全文检索。去掉 `--bm25` 可使用已建好的向量索引和本地重排模型。加上 `--live` 会调用 DeepSeek 生成回答，去掉 `--skip-judge` 会调用模型评分。两者都可能外发问题、答案或手册内容并产生费用。自定义裁判地址需单独设置 `JUDGE_API_KEY`。
+
+结果写入 `evaluation/runs/<实验名>/`，包括预测、评分、汇总和错误案例。请勿提交含业务内容的题集、数据库或实验结果。

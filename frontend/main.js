@@ -525,13 +525,7 @@ function renderAssistant(el, r, question, generating) {
       html += '<div class="answer missing">' + esc(text) + "</div>";
     }
   } else if (r.state === "choose") {
-    let text = r.text || "请选择设备型号。";
-    if (
-      !(r.choices && r.choices.length) &&
-      /请提供型号或选择设备/.test(text)
-    ) {
-      text = "没有找到对应设备。请补充具体型号和适用手册。";
-    }
+    const text = r.text || "请选择设备型号。";
     html += '<div class="answer">' + esc(text) + "</div>";
     const choices = (r.choices || [])
       .map((code) => {
@@ -770,6 +764,18 @@ function sendQuestion(text) {
   if (conv && isBusy(conv)) return;
   if (!conv) conv = store.create(state, makeTitle(question));
   if (!conv) return;
+  const previous = conv.messages.at(-1);
+  const choice = previous?.role === "assistant" ? previous.response : null;
+  const typedCode = question.toUpperCase().replace(/[－–]/g, "-");
+  const code =
+    previous?.question &&
+    choice?.state === "choose" &&
+    choice.can_select &&
+    assetOf(typedCode) &&
+    (!choice.choices?.length || choice.choices.includes(typedCode))
+      ? typedCode
+      : undefined;
+  const requestQuestion = code ? previous.question : question;
   conv.updatedAt = Date.now();
   const userMessage = {
     id: newMessageId(),
@@ -779,7 +785,8 @@ function sendQuestion(text) {
   const assistantMessage = {
     id: newMessageId(),
     role: "assistant",
-    question,
+    question: requestQuestion,
+    code,
     response: null,
     pending: true,
     generating: false,
@@ -793,7 +800,7 @@ function sendQuestion(text) {
   renderHistory();
   renderActive();
   say("正在核对设备与资料…");
-  requestAnswer(conv.id, assistantMessage.id, question, undefined, false);
+  requestAnswer(conv.id, assistantMessage.id, requestQuestion, code, false);
 }
 
 function chooseCode(convId, msgId, code) {
@@ -838,11 +845,46 @@ function generateReport(convId, msgId) {
   requestAnswer(convId, msgId, msg.question || "", code, true);
 }
 
+function collectHistory(conv, beforeMsgId) {
+  if (!conv || !Array.isArray(conv.messages)) return [];
+  const turns = [];
+  for (const m of conv.messages) {
+    if (m.id === beforeMsgId) break;
+    if (m.role === "user") {
+      const t = String(m.text || "").trim();
+      if (t) turns.push({ role: "user", content: t.slice(0, 600) });
+    } else if (m.role === "assistant" && m.response && !m.pending) {
+      const ans = String(m.response.text || "").trim();
+      const codePrefix =
+        m.response.asset && m.response.asset.code
+          ? `[${m.response.asset.code}] `
+          : "";
+      if (ans) {
+        turns.push({
+          role: "assistant",
+          content: (codePrefix + ans).slice(0, 600),
+        });
+      }
+    }
+  }
+  // 去掉紧贴当前待回答消息的本轮用户提问，只保留之前的历史轮次（最多 6 条 = 3 轮）
+  if (turns.length && turns[turns.length - 1].role === "user") {
+    turns.pop();
+  }
+  return turns.slice(-6);
+}
+
 async function requestAnswer(convId, msgId, question, code, deepseek) {
   const body = { question };
   if (code) body.code = code;
-  if (deepseek) body.deepseek = true;
-  else body.generate = true;
+  if (deepseek) {
+    body.deepseek = true;
+  } else {
+    body.generate = true;
+    const convForHistory = findConversation(convId);
+    const history = collectHistory(convForHistory, msgId);
+    if (history.length) body.history = history;
+  }
   let response;
   try {
     response = await api("ask", body);
@@ -911,9 +953,7 @@ async function requestAnswer(convId, msgId, question, code, deepseek) {
     } else {
       say(
         response.state === "choose"
-          ? response.choices && response.choices.length
-            ? "请选择设备型号。"
-            : "没有找到对应设备。"
+          ? response.text || "请选择设备型号。"
           : response.state === "missing"
             ? "没有找到足够依据。"
             : response.method === "deepseek"

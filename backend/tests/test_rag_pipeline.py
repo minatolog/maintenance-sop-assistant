@@ -187,6 +187,38 @@ class TestRagPipeline(unittest.TestCase):
         self.assertEqual(empty["mode"], "empty")
         self.assertEqual(empty["hits"], [])
 
+    def test_expand_continuations_pulls_next_numbered_page(self):
+        db = sqlite3.connect(self.path)
+        db.execute(
+            "INSERT INTO files VALUES(4,'u','s4',1,'m.pdf','长手册','使用手册','[\"T1\"]','{}','','','')"
+        )
+        db.executemany(
+            "INSERT INTO chunks(id, file_id, loc, text, vector, encoder) VALUES(?,?,?,?,?,?)",
+            [
+                (10, 4, "第 20 页", "每天使用后\n1. 排空污水箱。\n2. 清洗清水箱。", None, None),
+                (11, 4, "第 21 页", "维护\n21 Model\n3. 用湿布擦拭机器外表面。", None, None),
+            ],
+        )
+        db.commit()
+        db.close()
+        groups = [
+            {
+                "id": 10,
+                "file_id": 4,
+                "loc": "第 20 页",
+                "text": "每天使用后\n1. 排空污水箱。\n2. 清洗清水箱。",
+                "title": "长手册",
+                "kind": "使用手册",
+                "revision": 1,
+                "chunk_ids": [10],
+                "expanded": False,
+                "rerank_score": 0.99,
+            }
+        ]
+        out = context.expand_continuations(self.lib, groups, top_k=2, max_extra=1)
+        self.assertEqual([g["loc"] for g in out], ["第 20 页", "第 21 页"])
+        self.assertIn("湿布擦拭", out[1]["text"])
+
 
 if __name__ == "__main__":
     unittest.main()

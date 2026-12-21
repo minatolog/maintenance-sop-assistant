@@ -1,15 +1,11 @@
-# ---------------------------------------------------------------------------
 # Secrets / local configuration
-# ---------------------------------------------------------------------------
 .env
 .env.local
 .env.*.local
 *.pem
 *.key
 
-# ---------------------------------------------------------------------------
 # Python
-# ---------------------------------------------------------------------------
 __pycache__/
 *.py[cod]
 *$py.class
@@ -23,17 +19,12 @@ dist/
 .eggs/
 pip-wheel-metadata/
 
-# ---------------------------------------------------------------------------
-# Virtual environments (conda envs live outside the repo, e.g. D:\anacada\envs)
-# 注意：仅锚定根目录的 env/，避免误伤任意层级的 Python 包（如 app/env/）
-# ---------------------------------------------------------------------------
+# Virtual environments
 .venv/
 venv/
 /env/
 
-# ---------------------------------------------------------------------------
 # Tooling caches / test & coverage output
-# ---------------------------------------------------------------------------
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
@@ -42,51 +33,27 @@ venv/
 htmlcov/
 coverage.xml
 
-# ---------------------------------------------------------------------------
-# Jupyter
-# ---------------------------------------------------------------------------
-.ipynb_checkpoints/
-
-# ---------------------------------------------------------------------------
-# Vector store / local runtime data (not source code)
-# ---------------------------------------------------------------------------
-chroma_db/
-logs/
-*.log
-
-# ---------------------------------------------------------------------------
-# VS Code - ignore per-machine configuration, keep shareable files
-# ---------------------------------------------------------------------------
-.vscode/*
-!.vscode/extensions.json
-!.vscode/launch.json
-!.vscode/tasks.json
-
-# ---------------------------------------------------------------------------
-# OS / editor noise
-# ---------------------------------------------------------------------------
-.DS_Store
-Thumbs.db
-desktop.ini
-.idea/
-tools/flowise/.runtime/
-tools/flowise/.data/
-tools/flowise/node_modules/
-
-# ---------------------------------------------------------------------------
-# Runtime state (Task 012) - LangGraph checkpoints / approval ledger / local
-# business SQLite. These are reproducible local state, never source of truth.
-# `*.db` covers the SQLite fallback used by `migrations/env.py` when no
-# PostgreSQL URL is configured; it is recreated by `alembic upgrade head`.
-# ---------------------------------------------------------------------------
+# Runtime data & logs (never commit local SQLite or query logs)
 data/
+logs/
+tmp/
+*.log
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm
 *.db
 *.db-wal
 *.db-shm
-# dev_loop 自动编码/审查循环的运行日志
-tmp/dev_loop/
-# 本地 Claude Code 预览 / 会话配置（含本机临时路径，不入库）
-.claude/
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/launch.json
+!.vscode/tasks.json
+
+# Local evaluation outputs may contain questions and manual excerpts
+/evaluation/runs/

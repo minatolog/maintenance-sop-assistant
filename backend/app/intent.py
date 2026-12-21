@@ -47,7 +47,8 @@ _INCIDENT_EXCLUDE_RE = re.compile(
     r"SOP|流程|步骤|怎么修|如何修|拆卸|接线", re.I)
 _CONTACT_RE = re.compile(
     r"电话|联系|供应商|厂商|厂家|售后|谁修|找谁|报修|客服|维保商")
-_CONTACT_EXCLUDE_RE = re.compile(r"流程|步骤|SOP", re.I)
+_CONTACT_EXCLUDE_RE = re.compile(
+    r"流程|步骤|SOP|保修|质保|维护|保养|周期|间隔|参数|规定|要求|文件|说明|手册", re.I)
 _INSTALL_RE = re.compile(r"安装|接线|图示|图纸|端子|布线")
 _FAULT_RE = re.compile(
     r"故障|异常|不启动|不转|不运行|不出水|噪音|异响|振动|漏水|漏液|过热|"
@@ -56,7 +57,7 @@ _MAINT_RE = re.compile(r"维护|保养|检修|更换周期|润滑|维护周期")
 _ATTR_RE = re.compile(
     r"防护|IP|量程|温度范围|温度测量范围|测量范围|响应时间|供电|电源|电压|"
     r"电流|材料|材质|外壳|储存|环境|精度|重量|尺寸|湿度|温度|扭矩|功率|"
-    r"流量|扬程|转速|噪声|保修", re.I)
+    r"流量|扬程|转速|噪声|保修|质保", re.I)
 
 _SYMPTOM_RE = re.compile(
     r"不出水|不启动|不转|不运行|噪音|异响|振动|漏水|漏液|过热|跳闸|报警|"

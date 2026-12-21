@@ -30,7 +30,20 @@ class ReportTests(unittest.TestCase):
             "codes": ["HSH-E"],
             "public_sha256": hashlib.sha256(raw).hexdigest(),
         }
-        self.enterContext(patch.dict(CATALOG, sources=[self.allowed]))
+        self.enterContext(
+            patch.dict(
+                CATALOG,
+                assets=[
+                    {
+                        "code": "HSH-E",
+                        "name": "室外温湿度传感器",
+                        "brand": "霍尼韦尔",
+                        "aliases": [],
+                    }
+                ],
+                sources=[self.allowed],
+            )
+        )
         self.enterContext(patch.dict(os.environ, DEEPSEEK_API_KEY="test-token"))
         self.lib.put(
             PUBLIC, "guide.txt", raw, title="依据", kind="安装说明", scopes=["HSH-E"]
