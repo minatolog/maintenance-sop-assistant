@@ -58,12 +58,12 @@ flowchart TD
 
 | 例子 | intent | 改写要点 |
 |---|---|---|
-| HSH-E 防护等级 | attribute | 关键词 `防护等级 IP 等级`；自然问句 `HSH-E 室外温湿度传感器的防护等级是多少？` |
-| CR 水泵故障 | fault | 追加 `fault finding chart cause remedy`；自然问句按「故障查找表、故障原因和处理方法」改写 |
-| 格兰富水泵保养 | maintenance | 追加 `maintenance service`；自然问句带 `maintenance` |
-| CR 泵可以输送什么液体？ | general | 追加 `pumped liquids liquid applications`，并把完整设备名补进自然问句 |
-| HSH-E 接线 | install | 追加 `wiring diagram installation`，自然问句按安装、接线与安全要求改写 |
-| HSH-E 找谁 / 现场 SOP | contact / sop | 留给本地联系人 / SOP 分支，不调用模型 |
+| SC-386 保修期 | attribute | 补充关键词「保修」，生成带型号的参数问句 |
+| SJT-WVF5-F 故障 15 | fault | 保留故障码，扩展故障查找表、原因和处理等关键词 |
+| T300E 保养 | maintenance | 追加「维护」和 `maintenance service` |
+| H3 自动门安装 | install | 扩展安装、接线和图示等检索词 |
+| T300E 找谁 | contact | 查询登记的维保联系人和厂家渠道 |
+| T300E 现场 SOP | sop | 仅查询该型号已登记的现场规程 |
 
 `lexical_query` 用于 BM25，`semantic_query` 用于向量召回和 Cross-Encoder（`rerank_query` 默认相同）。中文问英文手册时，关键词改写补英文检索词；重排使用自然问句而不是关键词串。Query 改写是确定性规则，可单测、可离线复跑，不额外消耗模型调用。
 
@@ -102,8 +102,8 @@ flowchart TD
 `resolve()` 没有给出型号且没有型号错误原因时，`equipment.ask` 会交给 `chat.is_chat()`：
 
 - 问候、致谢、能力/使用方式、对系统回复的反馈、询问是否能发图片等，不再经过型号门禁；有 `DEEPSEEK_API_KEY` 时由 `ragkit.deepseek.chat` 调 DeepSeek 纯文本回复（`intent=chat`、`method=deepseek_chat`、无引用、无 `hits`，页面显示「维册助手 · AI 生成」）；无密钥时用本地友好回复（`method=chat_local`），失败时同样回退。
-- `HSH？` 这类不完整型号片段会进入对话层，由模型根据当前可用型号请用户补全（HSH-E / HSH-S 等），而不是重复固定拒答。
-- 不含上述对话特征、但含“设备 / 型号 / 手册 / 水泵 / 传感器 / 消防栓 / 故障 / 参数 / 联系人 / 保修”等设备词的请求仍走原来的型号澄清/RAG 证据流程：例如“消防栓怎么用”仍是 `choose`，不会变成模型自由问答；带问候的能力问题（如“你好，怎么上传手册”）仍走对话层。
+- 型号不完整时，需根据当前工作区可见的设备清单确认候选。
+- 不含上述对话特征、但含“设备 / 型号 / 手册 / 故障 / 参数 / 联系人 / 保修”等设备词的请求仍走原来的型号澄清/RAG 证据流程：带问候的能力问题（如“你好，怎么上传手册”）仍走对话层。
 - 对话层只拿到当前型号列表、能力与边界提示，不拿手册/联系人，不做引用；不能回答设备事实。它不会凭空报出参数、电话或页码。聊天问题/回复同样写本地 `qa_log`。目前不支持直接发图片或 OCR，仅支持上传带文字层的 PDF/Word/Excel/TXT/Markdown/HTML。
 
 ## 日志与效果评测
