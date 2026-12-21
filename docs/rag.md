@@ -1,6 +1,6 @@
 # 从手册到可核对的答复
 
-[返回主纲领](../README.md) · [本地 API](http://127.0.0.1:8000/docs) · [评测集与脚本](../evaluation/equipment/README.md)
+[返回主纲领](../README.md) · [本地 API](http://127.0.0.1:8000/docs) · [评测集与脚本](../evaluation/equipment/README.md) · [实验与纠错日志](rag_experiment_log.md)
 
 ## 链路总览
 
