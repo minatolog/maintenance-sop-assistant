@@ -176,6 +176,26 @@ def _semantic_infer_code(lib, owner, q, data, *, dense):
     return [], []
 
 
+def _split_multi_questions(question: str, code: str = "") -> list[str]:
+    """当单次提问包含多个独立问句（如连问 2~3 个不同维度）时，拆出子问句用于跨章节补搜。"""
+    q = (question or "").strip()
+    if not q:
+        return []
+    parts = [p.strip(" ？?，,。.;；") for p in re.split(r"[？?]+", q) if p.strip()]
+    if len(parts) < 2:
+        return []
+    out: list[str] = []
+    prefix = f"{code} " if code else ""
+    for p in parts:
+        # 过滤纯语气短句，保留有实质检索价值的问句
+        if len(p) < 5:
+            continue
+        sq = p if (code and code.upper() in p.upper()) else f"{prefix}{p}".strip()
+        if sq not in out:
+            out.append(sq)
+    return out[:3] if len(out) >= 2 else []
+
+
 def ask(
     lib,
     owner,
@@ -370,15 +390,14 @@ def ask(
         limit=5,
     )
     hits, mode = found["hits"], found["mode"]
-    # 1) 长文档跨页续接补全：如“每天使用后”第 1~4 步在第 20 页、第 5~6 步在第 21 页时自动补入续页
-    if hits:
-        hits = expand_continuations(lib, hits, top_k=2, max_extra=2)
-    # 2) 多子问题/多跳互补检索：用 Router 给出的 sub_queries 补齐跨章节遗漏页（最多补到 7 页）
-    sub_queries = (routed or {}).get("sub_queries") or []
-    if sub_queries and hits and len(hits) < 7:
+    # 1) 多子问题/多跳互补检索：先为每个子问句补齐跨章节遗漏页（每条子问句最多补 1 页，确保各子问句均被覆盖）
+    sub_queries = list((routed or {}).get("sub_queries") or [])
+    if not sub_queries:
+        sub_queries = _split_multi_questions(q, code)
+    if sub_queries and hits and len(hits) < 8:
         seen_pages = {(h.get("file_id"), h.get("loc")) for h in hits}
-        for sq in sub_queries[:2]:
-            if len(hits) >= 7:
+        for sq in sub_queries[:3]:
+            if len(hits) >= 8:
                 break
             sub_found = search_evidence(
                 lib,
@@ -390,18 +409,25 @@ def ask(
                 kinds=QA_KINDS,
                 dense=dense,
                 rerank=dense,
-                limit=2,
+                limit=4,
             )
+            added_for_sq = 0
             for sh in sub_found.get("hits") or []:
                 key = (sh.get("file_id"), sh.get("loc"))
                 if key in seen_pages:
                     continue
-                if sub_found.get("reranked") and (sh.get("rerank_score") or 0.0) < 0.80:
+                if sub_found.get("reranked") and (sh.get("rerank_score") or 0.0) < 0.72:
                     continue
                 seen_pages.add(key)
                 hits.append(sh)
-                if len(hits) >= 7:
+                added_for_sq += 1
+                if added_for_sq >= 1 or len(hits) >= 8:
                     break
+    # 2) 长文档跨页续接补全：检查前 4 名高分页，避免排在第 3~4 名的跨页步骤/故障表被拦腰截断（总页数封顶 8 页）
+    if hits and len(hits) < 8:
+        hits = expand_continuations(
+            lib, hits, top_k=4, max_extra=min(2, 8 - len(hits))
+        )
     result.update(
         hits=hits,
         mode=mode,

@@ -41,29 +41,13 @@ def merge_texts(texts: list[str]) -> str:
     return "\n".join(parts)
 
 
-def _merge_for_page(db, file_id, loc) -> tuple[str, list[int], str, str, str]:
+def _merge_for_page(db, file_id, loc) -> tuple[str, list[int]]:
     rows = db.execute(
-        "SELECT id, text, section, role FROM chunks WHERE file_id = ? AND loc = ? ORDER BY id",
+        "SELECT id, text FROM chunks WHERE file_id = ? AND loc = ? ORDER BY id",
         (file_id, loc),
     ).fetchall()
     merged = merge_texts([r["text"] for r in rows])
-    sections = [str(r["section"] or "").strip() for r in rows if str(r["section"] or "").strip()]
-    start_sec = sections[0] if sections else ""
-    end_sec = sections[-1] if sections else ""
-    roles = [str(r["role"] or "body") for r in rows]
-    page_role = "front_matter" if roles and all(x == "front_matter" for x in roles) else "body"
-    return merged, [int(r["id"]) for r in rows], start_sec, end_sec, page_role
-
-
-def _with_inherited_section(text: str, section: str) -> str:
-    """若本页承接上一页章节、正文顶部未重复出现该节标题，则补回一次章节归属提示。"""
-    if not section or not text:
-        return text
-    leaf = section.split(" > ")[-1].strip()
-    head = text[:260]
-    if leaf and leaf not in head:
-        return f"【所属章节：{section}】\n{text}"
-    return text
+    return merged, [int(r["id"]) for r in rows]
 
 
 def _truncate(text: str, max_chars: int, focus: int) -> str:
@@ -95,9 +79,7 @@ def build_context(
             if key in seen:
                 continue
             seen.add(key)
-            merged, chunk_ids, start_sec, end_sec, page_role = _merge_for_page(
-                db, file_id, loc
-            )
+            merged, chunk_ids = _merge_for_page(db, file_id, loc)
             if not chunk_ids:
                 continue
             # 定位被选中 chunk 在合并文本中的位置，截断时优先保留该处。
@@ -107,15 +89,11 @@ def build_context(
                 idx = chunk_ids.index(sel_id)
                 focus = 0 if idx == 0 else len(merged) // 2
             text = _truncate(merged, max_page_chars, focus)
-            text = _with_inherited_section(text, start_sec)
             group = {
                 "id": hit.get("id") if sel_id in chunk_ids else chunk_ids[0],
                 "file_id": file_id,
                 "loc": loc,
                 "text": text,
-                "section": start_sec,
-                "end_section": end_sec,
-                "role": page_role,
                 "title": hit.get("title"),
                 "kind": hit.get("kind"),
                 "revision": hit.get("revision"),
@@ -156,16 +134,6 @@ def _looks_like_continuation(prev_text: str, next_text: str) -> bool:
     return False
 
 
-def _same_section_continuation(prev_end: str, next_start: str) -> bool:
-    if not prev_end or not next_start:
-        return False
-    return (
-        prev_end == next_start
-        or next_start.startswith(prev_end + " > ")
-        or prev_end.startswith(next_start + " > ")
-    )
-
-
 def expand_continuations(
     library,
     groups: list[dict],
@@ -174,7 +142,7 @@ def expand_continuations(
     max_extra: int = 2,
     max_page_chars: int = 5000,
 ) -> list[dict]:
-    """针对长文档的跨页断节：检查前 top_k 个高分页，若其下一页（第 N+1 页）是同章节延续、连续步骤或续表，则自动补全。"""
+    """针对长文档的跨页断节：检查前 top_k 个高分页，若其下一页（第 N+1 页）是连续步骤或续表，则自动补全。"""
     if not groups or max_extra <= 0:
         return groups
     seen = {(g.get("file_id"), g.get("loc")) for g in groups}
@@ -190,29 +158,17 @@ def expand_continuations(
             fid = g.get("file_id")
             if (fid, next_loc) in seen:
                 continue
-            merged, chunk_ids, next_start, next_end, next_role = _merge_for_page(
-                db, fid, next_loc
-            )
-            if not chunk_ids or next_role == "front_matter":
+            merged, chunk_ids = _merge_for_page(db, fid, next_loc)
+            if not chunk_ids:
                 continue
-            same_sec = _same_section_continuation(
-                str(g.get("end_section") or g.get("section") or ""),
-                next_start,
-            )
-            if not same_sec and not _looks_like_continuation(str(g.get("text") or ""), merged):
+            if not _looks_like_continuation(str(g.get("text") or ""), merged):
                 continue
             seen.add((fid, next_loc))
-            cont_text = _with_inherited_section(
-                _truncate(merged, max_page_chars, 0), next_start
-            )
             cont = {
                 "id": chunk_ids[0],
                 "file_id": fid,
                 "loc": next_loc,
-                "text": cont_text,
-                "section": next_start,
-                "end_section": next_end,
-                "role": next_role,
+                "text": _truncate(merged, max_page_chars, 0),
                 "title": g.get("title"),
                 "kind": g.get("kind"),
                 "revision": g.get("revision"),

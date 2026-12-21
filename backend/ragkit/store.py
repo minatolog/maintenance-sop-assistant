@@ -10,7 +10,6 @@ from contextlib import closing
 from pathlib import Path
 
 from . import embedding
-from .chunking import chunk_pages
 from .extract import extract, page_count
 
 _SCHEMA = """
@@ -22,8 +21,7 @@ CREATE TABLE IF NOT EXISTS files(
  UNIQUE(owner,series,revision));
 CREATE TABLE IF NOT EXISTS chunks(
  id INTEGER PRIMARY KEY, file_id INTEGER REFERENCES files(id), loc TEXT NOT NULL,
- text TEXT NOT NULL, section TEXT NOT NULL DEFAULT '',
- role TEXT NOT NULL DEFAULT 'body', vector BLOB, encoder TEXT);
+ text TEXT NOT NULL, vector BLOB, encoder TEXT);
 CREATE INDEX IF NOT EXISTS by_file ON chunks(file_id);
 CREATE VIRTUAL TABLE IF NOT EXISTS terms USING fts5(body);
 """
@@ -67,14 +65,6 @@ class Library:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with closing(self.connect()) as db:
             db.executescript(_SCHEMA)
-            cols = {
-                r["name"] for r in db.execute("PRAGMA table_info(chunks)").fetchall()
-            }
-            if "section" not in cols:
-                db.execute("ALTER TABLE chunks ADD COLUMN section TEXT NOT NULL DEFAULT ''")
-            if "role" not in cols:
-                db.execute("ALTER TABLE chunks ADD COLUMN role TEXT NOT NULL DEFAULT 'body'")
-            db.commit()
 
     def connect(self):
         db = sqlite3.connect(self.path, timeout=20)
@@ -93,9 +83,8 @@ class Library:
         scopes,
         attributes=None,
         dense=False,
-        overlap=80,
+        overlap=48,
         pages=None,
-        force=False,
     ):
         scopes = sorted(set(scopes))
         if not scopes or not name or not title:
@@ -105,8 +94,12 @@ class Library:
         sha = hashlib.sha256(raw).hexdigest()
         meta = json.dumps(attributes or {}, sort_keys=True)
         extracted = list(pages) if pages is not None else extract(name, raw)
-        chunk_rows, _ = chunk_pages(extracted, kind=kind, size=560, overlap=overlap)
-        if not chunk_rows:
+        parts = [
+            (loc, segment)
+            for loc, text in extracted
+            for segment in split(text, overlap=overlap)
+        ]
+        if not parts:
             raise ValueError("没有可检索的段落")
         content_sig = (
             hashlib.sha256(
@@ -122,27 +115,22 @@ class Library:
                 (owner, series),
             ).fetchone()
             same_parsed = False
-            if (
-                not force
-                and old
-                and (old["sha"], old["title"], old["attributes"])
-                == (sha, title, meta)
+            if old and (old["sha"], old["title"], old["attributes"]) == (
+                sha,
+                title,
+                meta,
             ):
                 if content_sig is None:
                     same_parsed = True
                 else:
                     old_chunks = [
-                        (r["loc"], r["text"], r["section"], r["role"])
+                        (r["loc"], r["text"])
                         for r in db.execute(
-                            "SELECT loc,text,section,role FROM chunks WHERE file_id=? ORDER BY id",
+                            "SELECT loc,text FROM chunks WHERE file_id=? ORDER BY id",
                             (old["id"],),
                         ).fetchall()
                     ]
-                    new_chunks = [
-                        (c["loc"], c["text"], c["section"], c["role"])
-                        for c in chunk_rows
-                    ]
-                    same_parsed = old_chunks == new_chunks
+                    same_parsed = old_chunks == parts
             if old and same_parsed:
                 file_id = old["id"]
             else:
@@ -152,30 +140,24 @@ class Library:
                    VALUES(?,?,?,?,?,?,?,?,?,?)""",
                     (owner, series, rev, name, title, kind, scope, meta, sha, raw),
                 ).lastrowid
-                for c in chunk_rows:
+                for loc, text in parts:
                     key = db.execute(
-                        "INSERT INTO chunks(file_id,loc,text,section,role) VALUES(?,?,?,?,?)",
-                        (file_id, c["loc"], c["text"], c["section"], c["role"]),
+                        "INSERT INTO chunks(file_id,loc,text) VALUES(?,?,?)",
+                        (file_id, loc, text),
                     ).lastrowid
-                    indexed_text = (
-                        f"{c['section']}\n{c['text']}" if c["section"] else c["text"]
-                    )
                     db.execute(
                         "INSERT INTO terms(rowid,body) VALUES(?,?)",
-                        (key, " ".join(words(indexed_text))),
+                        (key, " ".join(words(text))),
                     )
             if dense:
                 pending = db.execute(
-                    "SELECT id,text,section FROM chunks WHERE file_id=? AND encoder IS NOT ?",
+                    "SELECT id,text FROM chunks WHERE file_id=? AND encoder IS NOT ?",
                     (file_id, embedding.MODEL),
                 ).fetchall()
                 for start in range(0, len(pending), 12):
                     batch = pending[start : start + 12]
                     vectors = embedding.encode(
-                        [
-                            "\n".join(x for x in (title, p["section"], p["text"]) if x)
-                            for p in batch
-                        ]
+                        [title + "\n" + p["text"] for p in batch]
                     )
                     db.executemany(
                         "UPDATE chunks SET vector=?,encoder=? WHERE id=?",

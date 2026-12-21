@@ -176,6 +176,17 @@ class TestExcerptsAndValidate(unittest.TestCase):
         }
         validate(g, ex)
 
+    def test_question_model_digits_allowed_in_answer(self):
+        ex = excerpts(HITS)
+        g = {
+            "sufficient": True,
+            "answer": "OP-V6 数字操作器的防护等级为 IP 65[1]。",
+            "citations": [1],
+            "model": "m",
+            "tokens": 10,
+        }
+        validate(g, ex, question="OP-V6 防护等级是多少？")
+
     def test_not_dict_and_clean_flow(self):
         with self.assertRaises(GenerationError):
             validate(None, [])

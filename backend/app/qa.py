@@ -128,9 +128,13 @@ def generate(
         "1）若证据完全没有记载用户问的具体参数/规格/条款（例如仅提到相关词但无对应数值或规定），"
         "必须设置 sufficient=false、citations=[]，在 answer 中明确说明当前手册未记载该内容，并引导核对设备铭牌或联系官方售后/特约服务商（若证据中有热线可一并给出），严禁编造；"
         "2）若证据只覆盖了部分子问题，先如实回答证据已覆盖的部分并标注 [n]，再明确指出哪些部分手册未记载；"
-        "3）若涉及突发安全急情（如焦糊味、冒烟、漏电、异响等）而手册未涵盖完整现场应急处置，先按证据给出手册安全规定并标注 [n]，"
-        "再另起一段以“【通用建议】”开头补充现场安全观察与应急处置常识，并反问现场情况（如是否有烟雾/明火、异味位置），"
-        "但严禁在【通用建议】中编造具体设备参数、维修费用或到场时间。"
+        "3）若用户询问现场应急处置、安全管控、停运围挡、值守巡查、排队分流或作业安全"
+        "（例如设备故障停运、失电黑屏、溢水、大风卡死、受限空间/单人下井、收银排队中断、疑似裂纹或异常报警等），"
+        "而手册仅写了设备级故障表或维护项、未涵盖完整的现场应急或商场运营处置：先按证据给出手册安全规定与排查要点并标注 [n]，"
+        "再另起一段以“【通用建议】”开头，紧扣用户当下具体场景补充务实的现场安全管控或运营应急常识"
+        "（如停梯围挡与断电挂牌、外部配电箱断电勿涉水、消防失电期间上报并加强人工防火巡查、收银分流或切换备用机、受限空间禁止单人作业等，"
+        "切勿脱离当前场景机械套用“烟雾/明火/焦糊味”等无关话术），并在结尾围绕当前场景的关键现象或状态简短反问；"
+        "严禁在【通用建议】中编造具体设备参数、维修费用或到场时间。"
         "不要编造联系方式、网址、价格、到场时间或证据中没有的参数。"
         + hint + _SAFETY
     )
@@ -158,18 +162,18 @@ def generate(
         task,
         ex,
         allow_refusal=True,
-        max_tokens=800,
+        max_tokens=1400,
     )
-    validate(result, ex)
+    validate(result, ex, question=question)
     return result
 
 
-def validate(generation: dict, excerpts: list[str]) -> None:
+def validate(generation: dict, excerpts: list[str], *, question: str = "") -> None:
     try:
         if not isinstance(generation, dict):
             raise GenerationError("invalid")
         answer = generation.get("answer")
-        if not isinstance(answer, str) or not (8 <= len(answer.strip()) <= 1500):
+        if not isinstance(answer, str) or not (8 <= len(answer.strip()) <= 2400):
             raise GenerationError("invalid")
         sufficient = generation.get("sufficient", True)
         if not isinstance(sufficient, bool):
@@ -203,12 +207,13 @@ def validate(generation: dict, excerpts: list[str]) -> None:
             return
         cited_text = "\n".join(ex[c - 1] for c in cites)
         cited_clean = _PLACEHOLDER_RE.sub(" ", cited_text)
+        question_nums = set(_NUM_RE.findall(question or ""))
         # 若答案中显式区分了【通用建议】，仅对前面的手册依据部分做严格数字核验
         evidence_part = answer.split("【通用建议】", 1)[0]
         answer_clean = _CITE_RE.sub(" ", evidence_part)
         answer_clean = _LIST_MARKER_RE.sub("\n", answer_clean)
         for m in _NUM_RE.finditer(answer_clean):
-            if m.group(0) not in cited_clean:
+            if m.group(0) not in cited_clean and m.group(0) not in question_nums:
                 raise GenerationError("invalid")
     except GenerationError:
         raise

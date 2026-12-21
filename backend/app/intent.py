@@ -186,15 +186,15 @@ def plan(question: str, asset: dict) -> dict:
     elif intent == "fault":
         symptom = _SYMPTOM_RE.search(q)
         base = f"{label}的故障查找表、故障原因和处理方法"
-        semantic = (f"{base}，症状：{symptom.group(0)}" if symptom else base)
+        semantic = (f"{base}，症状：{symptom.group(0)}：{q}" if symptom else f"{base}：{q}")
     elif intent == "maintenance":
-        semantic = f"{label}的保养维护 maintenance"
+        semantic = f"{label}的保养维护 maintenance：{q}"
     elif intent == "install":
-        semantic = f"{label}的安装、接线与安全要求"
+        semantic = f"{label}的安装、接线与安全要求：{q}"
     elif intent == "sop":
-        semantic = f"{label}的维修流程、步骤与拆装要求"
+        semantic = f"{label}的维修流程、步骤与拆装要求：{q}"
     elif intent == "incident":
-        semantic = f"{label}出现故障/异常时的处理与报修方式"
+        semantic = f"{label}出现故障/异常时的处理与报修方式：{q}"
     elif intent == "contact":
         semantic = f"{label}的供应商、厂家与售后服务联系方式"
     elif intent == "identity":
