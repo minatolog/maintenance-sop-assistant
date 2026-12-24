@@ -85,6 +85,7 @@ class Library:
         dense=False,
         overlap=48,
         pages=None,
+        parts=None,
     ):
         scopes = sorted(set(scopes))
         if not scopes or not name or not title:
@@ -93,21 +94,27 @@ class Library:
         series = json.dumps([scopes, kind, name])
         sha = hashlib.sha256(raw).hexdigest()
         meta = json.dumps(attributes or {}, sort_keys=True)
-        extracted = list(pages) if pages is not None else extract(name, raw)
-        parts = [
-            (loc, segment)
-            for loc, text in extracted
-            for segment in split(text, overlap=overlap)
-        ]
+        if parts is not None:
+            parts = [(str(loc), str(seg).strip()) for loc, seg in parts if str(seg).strip()]
+            content_sig = hashlib.sha256(
+                json.dumps(parts, ensure_ascii=False).encode("utf-8")
+            ).hexdigest()
+        else:
+            extracted = list(pages) if pages is not None else extract(name, raw)
+            parts = [
+                (loc, segment)
+                for loc, text in extracted
+                for segment in split(text, overlap=overlap)
+            ]
+            content_sig = (
+                hashlib.sha256(
+                    json.dumps(extracted, ensure_ascii=False).encode("utf-8")
+                ).hexdigest()
+                if pages is not None
+                else None
+            )
         if not parts:
             raise ValueError("没有可检索的段落")
-        content_sig = (
-            hashlib.sha256(
-                json.dumps(extracted, ensure_ascii=False).encode("utf-8")
-            ).hexdigest()
-            if pages is not None
-            else None
-        )
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             old = db.execute(

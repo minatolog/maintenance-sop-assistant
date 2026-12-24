@@ -49,6 +49,7 @@ BACKEND = ROOT / "backend"
 if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
 
+from eval_catalog import document_labels, load_dataset  # noqa: E402
 from app.config import DATABASE, deepseek_key  # noqa: E402
 from app.equipment import ask  # noqa: E402
 from ragkit.store import Library, PUBLIC  # noqa: E402
@@ -88,13 +89,6 @@ def discover_dataset(explicit: Optional[Path]) -> Path:
     if len(candidates) > 1:
         print(f"[提示] 发现多个候选测试集，默认选用第一个: {candidates[0]}")
     return candidates[0]
-
-
-def load_dataset(path: Path) -> List[Dict[str, Any]]:
-    text = path.read_text(encoding="utf-8").strip()
-    if text.startswith("["):
-        return json.loads(text)
-    return [json.loads(line) for line in text.splitlines() if line.strip()]
 
 
 def _parse_case_num(case_id: str) -> Optional[int]:
@@ -968,29 +962,14 @@ def main() -> None:
         scored_map = load_jsonl_by_id(scored_path)
         scored_rows = [scored_map[c["id"]] for c in cases if c["id"] in scored_map]
 
-        # 按每 10 题一个文档分桶，自动把同文档无证据拒答题（如 CASE-080 / CASE-090）归入对应文档
-        bucket_doc_name: Dict[int, str] = {}
-        for c in all_cases:
-            num = _parse_case_num(c["id"])
-            if num is None:
-                continue
-            bucket = (num - 1) // 10 + 1
-            evs = c.get("golden_evidence") or []
-            if bucket not in bucket_doc_name and evs and evs[0].get("doc_name"):
-                bucket_doc_name[bucket] = evs[0]["doc_name"]
-
+        labels = document_labels(dataset_path, all_cases)
         by_cat: Dict[str, List[Dict[str, Any]]] = {}
         by_cov: Dict[str, List[Dict[str, Any]]] = {}
         by_doc: Dict[str, List[Dict[str, Any]]] = {}
         for r in scored_rows:
             by_cat.setdefault(r.get("category", "未分类"), []).append(r)
             by_cov.setdefault(r.get("doc_coverage", "未知"), []).append(r)
-            num = _parse_case_num(r["id"])
-            if num is not None:
-                bucket = (num - 1) // 10 + 1
-                doc_label = bucket_doc_name.get(bucket, f"doc_{bucket:02d}")
-            else:
-                doc_label = "未知文档"
+            doc_label = labels[r["id"]]
             by_doc.setdefault(doc_label, []).append(r)
 
         summary = {

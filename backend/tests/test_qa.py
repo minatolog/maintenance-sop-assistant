@@ -187,6 +187,32 @@ class TestExcerptsAndValidate(unittest.TestCase):
         }
         validate(g, ex, question="OP-V6 防护等级是多少？")
 
+    def test_latex_spaced_digits_superscripts_and_commas_allowed(self):
+        ex = [
+            "演示手册 · 第 9 页\n"
+            "电缆外护套额定温度：$7 5 ^ { \\circ } \\mathsf C ( 1 6 7 ^ { \\circ } \\mathsf F )$\n"
+            "导线截面积：2.5-10 mm²，最大长度 1,000 m。"
+        ]
+        g = {
+            "sufficient": True,
+            "answer": "电缆外护套额定温度 75 °C（167 °F），截面积 2.5-10 mm2，最大长度 1000 m[1]。",
+            "citations": [1],
+            "model": "m",
+            "tokens": 10,
+        }
+        validate(g, ex)
+        bad = {
+            "sufficient": True,
+            "answer": "额定温度 88 °C[1]。",
+            "citations": [1],
+            "model": "m",
+            "tokens": 10,
+        }
+        with self.assertRaises(GenerationError) as cm:
+            validate(bad, ex)
+        self.assertEqual(str(cm.exception), "invalid")
+        self.assertIn("88", cm.exception.detail)
+
     def test_not_dict_and_clean_flow(self):
         with self.assertRaises(GenerationError):
             validate(None, [])

@@ -20,6 +20,21 @@ _NUM_RE = re.compile(r"(?<!\d)\d+(?:\.\d+)?(?!\d)")
 _LIST_MARKER_RE = re.compile(r"(?:^|\n)\s*\d+[.、)）]\s*")
 _CITE_RE = re.compile(r"\[\s*(\d+(?:\s*[,，、]\s*\d+)*)\s*\]")
 _PLACEHOLDER_RE = re.compile(r"\[(?:citation|n|ref|引用|\d+)\]", re.I)
+_MATH_BLOCK_RE = re.compile(r"\$\$[\s\S]*?\$\$|\$[^$\n]+\$")
+_SUPERSCRIPT_TRANS = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹", "0123456789")
+
+
+def _normalize_numeric_text(text: str) -> str:
+    """规范化 OCR/LaTeX 造成的数字排版差异，避免误杀忠实回答。"""
+    def _collapse_math_digits(match: re.Match) -> str:
+        body = re.sub(r"(?<=\d)\s+(?=\d)", "", match.group(0))
+        body = re.sub(r"(?<=\d)\s*\.\s*(?=\d)", ".", body)
+        return body
+
+    out = _MATH_BLOCK_RE.sub(_collapse_math_digits, text or "")
+    out = out.translate(_SUPERSCRIPT_TRANS)
+    out = re.sub(r"(?<=\d),(?=\d{3}(?!\d))", "", out)
+    return out
 
 # 证据门槛阈值：
 # - 有 Cross-Encoder 重排分时，语义优先：
@@ -200,21 +215,24 @@ def validate(generation: dict, excerpts: list[str], *, question: str = "") -> No
             for part in re.split(r"\s*[,，、]\s*", match.group(1)):
                 idx = int(part)
                 if idx < 1 or idx > n:
-                    raise GenerationError("invalid")
+                    raise GenerationError("invalid", f"引用编号 [{idx}] 超出证据范围 1..{n}")
                 if sufficient and idx not in cite_set:
-                    raise GenerationError("invalid")
+                    raise GenerationError("invalid", f"正文引用了 [{idx}]，但 citations 数组中缺少 {idx}")
         if not sufficient:
             return
         cited_text = "\n".join(ex[c - 1] for c in cites)
         cited_clean = _PLACEHOLDER_RE.sub(" ", cited_text)
-        question_nums = set(_NUM_RE.findall(question or ""))
+        cited_norm = _normalize_numeric_text(cited_clean)
+        question_nums = set(_NUM_RE.findall(_normalize_numeric_text(question or "")))
         # 若答案中显式区分了【通用建议】，仅对前面的手册依据部分做严格数字核验
         evidence_part = answer.split("【通用建议】", 1)[0]
         answer_clean = _CITE_RE.sub(" ", evidence_part)
         answer_clean = _LIST_MARKER_RE.sub("\n", answer_clean)
-        for m in _NUM_RE.finditer(answer_clean):
-            if m.group(0) not in cited_clean and m.group(0) not in question_nums:
-                raise GenerationError("invalid")
+        answer_norm = _normalize_numeric_text(answer_clean)
+        for m in _NUM_RE.finditer(answer_norm):
+            num = m.group(0)
+            if num not in cited_clean and num not in cited_norm and num not in question_nums:
+                raise GenerationError("invalid", f"数字 {num} 未原样出现在所引用的证据文本中")
     except GenerationError:
         raise
     except Exception:

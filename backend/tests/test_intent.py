@@ -38,6 +38,11 @@ class TestIntent(unittest.TestCase):
         # 问厂家质保期/维护间隔不应被“厂家”误劫持为 contact
         self.assertEqual(classify("HSH-E 厂家质保期是几年？", HSH_E), "attribute")
         self.assertEqual(classify("CR 厂家文件标明的维护间隔是多久？", CR), "maintenance")
+        # 问更换/费用/上门时间的复合问题不应被“找谁”短路为 contact，纯问电话仍归 contact
+        self.assertNotEqual(
+            classify("CR 电池要换了找谁换？收多少钱、多久能上门？", CR), "contact"
+        )
+        self.assertEqual(classify("HSH-E 售后电话是多少？", HSH_E), "contact")
 
     def test_plan_attribute(self):
         p = plan("HSH-E 防护等级是多少？", HSH_E)

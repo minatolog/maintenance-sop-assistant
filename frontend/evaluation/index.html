@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>维册 · RAG 评测工作台</title>
+<link rel="stylesheet" href="style.css">
+<header><div class="wrap row"><b><i>▥</i> 维册　<span>RAG 评测工作台</span></b><div class="row"><button id="refresh">↻ 刷新</button><button class="primary" id="launch">＋ 新建评测</button></div></div></header>
+<main class="wrap">
+<div id="job" hidden></div><p id="error" role="alert"></p>
+<div class="row choices"><label>当前实验<select id="current"></select></label><label>对比基线<select id="base"></select></label></div>
+<div id="report" hidden>
+<div class="row"><h2>评测总览</h2><small id="meta"></small></div>
+<p id="warning"></p><section id="cards"></section>
+<p class="note">拒答指标仅统计全库无资料题，状态判定包含 missing 和 choose。Token 仅计回答生成。— 表示无可用值。差值为当前减基线。</p>
+<section class="panel">
+<div class="row tools"><nav><button data-tab="by_category">题型分析</button><button data-tab="by_doc">设备文档</button><button data-tab="cases">单题分析</button></nav>
+<div class="row"><select aria-label="行为判定" id="filter" hidden><option>全部行为</option><option>未达标</option><option>达标</option><option>未判定</option></select><input id="search" type="search" aria-label="筛选"></div></div>
+<div class="scroll"><table><thead id="head"></thead><tbody id="body"></tbody></table></div>
+<p id="count"></p></section></div></main>
+<dialog id="question"><form method="dialog"><button>关闭 ×</button></form><article></article></dialog>
+<dialog id="setup"><form method="dialog"><button>取消</button></form><h2>新建评测</h2>
+<label>黄金题集<select id="dataset"></select></label>
+<label>评测范围<select id="scope"><option value="one">首题试跑</option><option value="all">全部样本</option></select></label>
+<label>执行模式<select id="mode"><option value="local">本地 BM25 · 跳过裁判</option><option value="dense">本地混合检索 · 跳过裁判</option><option value="live">在线生成 + 模型裁判</option></select></label>
+<p>按题目标注列出文档，请先在资料库中导入对应手册。使用项目默认资料库，自动创建新实验。在线模式将向配置的模型服务发送问题、答案及资料片段，可能产生费用。</p>
+<button class="primary" id="start">启动评测</button></dialog>
+<script src="dashboard.js"></script>
+</html>

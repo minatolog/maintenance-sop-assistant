@@ -11,6 +11,10 @@ MODEL = "deepseek-flash"
 class GenerationError(Exception):
     """Safe reason codes only; never forward upstream bodies or headers."""
 
+    def __init__(self, code: str, detail: str = ""):
+        super().__init__(code)
+        self.detail = detail
+
 
 def complete(
     key,

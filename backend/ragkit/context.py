@@ -15,17 +15,21 @@ _RUNNING_HDR_RE = re.compile(
 )
 
 
-def merge_texts(texts: list[str]) -> str:
-    """按顺序拼接同一页的 chunk 文本，去掉相邻块之间重复的 overlap 前缀，并去空。"""
+def merge_texts_with_spans(texts: list[str]) -> tuple[str, list[tuple[int, int]]]:
+    """按顺序拼接同一页的 chunk 文本，去掉相邻块之间重复的 overlap 前缀，
+    同时返回每个输入 chunk 在合并后文本中的 (start, end) 字符区间。"""
     parts: list[str] = []
+    spans: list[tuple[int, int]] = []
+    offset = 0
     for raw in texts:
-        if not raw:
-            continue
-        cur = raw.strip()
+        cur = (raw or "").strip()
         if not cur:
+            spans.append((offset, offset))
             continue
         if not parts:
             parts.append(cur)
+            spans.append((0, len(cur)))
+            offset = len(cur)
             continue
         prev = parts[-1]
         tail = prev[-_OVERLAP_MAX:]
@@ -37,17 +41,28 @@ def merge_texts(texts: list[str]) -> str:
                 break
         rest = cur[cut:].strip()
         if rest:
+            start = max(0, offset - cut)
             parts.append(rest)
-    return "\n".join(parts)
+            offset = offset + 1 + len(rest)
+            spans.append((start, offset))
+        else:
+            start = max(0, offset - cut)
+            spans.append((start, offset))
+    return "\n".join(parts), spans
 
 
-def _merge_for_page(db, file_id, loc) -> tuple[str, list[int]]:
+def merge_texts(texts: list[str]) -> str:
+    """按顺序拼接同一页的 chunk 文本，去掉相邻块之间重复的 overlap 前缀，并去空。"""
+    return merge_texts_with_spans(texts)[0]
+
+
+def _merge_for_page(db, file_id, loc) -> tuple[str, list[int], list[tuple[int, int]]]:
     rows = db.execute(
         "SELECT id, text FROM chunks WHERE file_id = ? AND loc = ? ORDER BY id",
         (file_id, loc),
     ).fetchall()
-    merged = merge_texts([r["text"] for r in rows])
-    return merged, [int(r["id"]) for r in rows]
+    merged, spans = merge_texts_with_spans([r["text"] for r in rows])
+    return merged, [int(r["id"]) for r in rows], spans
 
 
 def _truncate(text: str, max_chars: int, focus: int) -> str:
@@ -79,15 +94,16 @@ def build_context(
             if key in seen:
                 continue
             seen.add(key)
-            merged, chunk_ids = _merge_for_page(db, file_id, loc)
+            merged, chunk_ids, spans = _merge_for_page(db, file_id, loc)
             if not chunk_ids:
                 continue
-            # 定位被选中 chunk 在合并文本中的位置，截断时优先保留该处。
+            # 精确定位被选中 chunk 在合并文本中的中心位置，长页截断时确保命中片段居中保留。
             sel_id = hit.get("id")
             focus = 0
             if sel_id in chunk_ids:
                 idx = chunk_ids.index(sel_id)
-                focus = 0 if idx == 0 else len(merged) // 2
+                start, end = spans[idx]
+                focus = (start + end) // 2
             text = _truncate(merged, max_page_chars, focus)
             group = {
                 "id": hit.get("id") if sel_id in chunk_ids else chunk_ids[0],
@@ -158,7 +174,7 @@ def expand_continuations(
             fid = g.get("file_id")
             if (fid, next_loc) in seen:
                 continue
-            merged, chunk_ids = _merge_for_page(db, fid, next_loc)
+            merged, chunk_ids, _ = _merge_for_page(db, fid, next_loc)
             if not chunk_ids:
                 continue
             if not _looks_like_continuation(str(g.get("text") or ""), merged):

@@ -13,6 +13,7 @@ SOP = "现场 SOP"
 CONTACT = "维保联系人"
 KINDS = ("产品资料", "使用手册", "安装说明", SOP)
 QA_KINDS = ("产品资料", "使用手册", "安装说明")
+UNKNOWN_MODEL_REASON = "未收录这个型号，请核对铭牌或添加资料。"
 
 
 def catalog(lib, owner):
@@ -70,7 +71,7 @@ def resolve(q, assets, selected):
     if not exact and any(
         x not in known and not re.fullmatch(r"(?:IP|PT|NTC)\d+", x) for x in identifiers
     ):
-        return [], "未收录这个型号，请核对铭牌或添加资料。"
+        return [], UNKNOWN_MODEL_REASON
     if selected:
         if selected not in known:
             return [], "所选设备与问题中的型号不一致，请重新选择。"
@@ -212,30 +213,32 @@ def ask(
     codes, reason = resolve(q, data["assets"], selected)
     routed = None
     clarification = "设备铭牌上的品牌和完整型号是什么？"
-    if not codes and not reason:
+    if not codes and (not reason or (reason == UNKNOWN_MODEL_REASON and not selected and answer_key)):
         elevator = re.search(r"扶梯|电梯|升降梯", q)
         is_elevator_fault = bool(
             elevator
             and re.search(r"坏了|坏掉|故障|失灵|停了|停运|不工作|没反应|不动", q)
         )
-        if is_elevator_fault:
+        if is_elevator_fault and not reason:
             clarification = (
                 f"这台{elevator.group()}铭牌上的品牌和完整型号是什么？"
                 "如果有故障代码，也可以一起发来。"
             )
-        if not is_elevator_fault and chat.is_chat(q):
+        if not reason and not is_elevator_fault and chat.is_chat(q):
             return chat.respond(answer_key, q, data)
         if answer_key:
             cards = router.build_manual_cards(data, contact_kind=CONTACT)
             routed = router.route(answer_key, q, cards, history=history)
         if routed:
-            if routed["action"] == "chat" and not is_elevator_fault:
+            if not reason and routed["action"] == "chat" and not is_elevator_fault:
                 return chat.respond(answer_key, q, data)
             if routed["action"] == "search" and routed["codes"]:
                 codes = routed["codes"]
-            elif routed["action"] == "clarify":
+                reason = ""
+            elif routed["action"] == "clarify" and routed["codes"]:
                 codes = routed["codes"]
-        else:
+                reason = ""
+        elif not reason:
             # 无密钥或 Router 不可用时的本地回退：先看历史，再看语义粗筛
             if history:
                 codes = _resolve_from_history(history, data["assets"], data["files"])
@@ -475,7 +478,12 @@ def ask(
                 )
             except GenerationError as exc:
                 if str(exc) == "invalid":
-                    # 引用编号偶发错标导致校验失败时自动自愈重试 1 次，避免直接退回残缺 extract
+                    # 引用编号或数字格式偶发偏差导致校验失败时自动自愈重试 1 次，避免直接退回残缺 extract
+                    detail_note = (
+                        f"（本次校验未通过原因：{exc.detail}）"
+                        if getattr(exc, "detail", "")
+                        else ""
+                    )
                     try:
                         result["generation"] = qa.generate(
                             answer_key,
@@ -484,10 +492,10 @@ def ask(
                             hits,
                             history=history,
                             retry_hint=(
-                                "上次回答未通过引用与数字一致性校验。请严格确认："
+                                f"上次回答未通过引用与数字一致性校验{detail_note}。请严格确认："
                                 "1) 正文里出现的每个 [n] 编号都在 citations 数组中；"
                                 "2) 答案中涉及的每一个参数/数值/电话号码都必须原样出现在所标注 [n] 对应的那条证据文本内；"
-                                "3) 不要自行做加减差值计算。"
+                                "3) 不要自行做加减差值计算或换算。"
                             ),
                         )
                     except GenerationError as retry_exc:
